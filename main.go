@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jthunderbird/swarmroom/internal/agent"
 	"github.com/jthunderbird/swarmroom/internal/config"
 	"github.com/jthunderbird/swarmroom/internal/hive"
 	"github.com/jthunderbird/swarmroom/internal/hosts"
@@ -41,21 +42,25 @@ func main() {
 		askpass()
 		return
 	}
+	// swarmroom agent …: the terminal holder (see internal/agent)
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
-		runAgent(os.Args[2:])
-		return
+		os.Exit(agent.Main(os.Args[2:]))
 	}
 	listen := flag.String("listen", "0.0.0.0:7878", "address to serve the UI on; if the port is taken the next free one is used")
 	open := flag.Bool("open", true, "open the UI in an app window (Edge/Chrome) or the default browser")
 	noHive := flag.Bool("no-hivewire", false, "do not run the built-in hivewire")
 	cfgPath := flag.String("config", filepath.Join(config.Dir(), "config.json"), "settings file")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	noAgent := flag.Bool("no-agent", false, "run terminals inside swarmroom instead of its agent (they end when swarmroom does)")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("swarmroom", version)
 		return
 	}
 	server.Version = version
+	if *noAgent {
+		_ = os.Setenv("SWARMROOM_NO_AGENT", "1")
+	}
 	setupLogging()
 	forgetParentSession()
 
@@ -156,14 +161,7 @@ func askpass() {
 // would otherwise think it is a child of that session (no transcript, not listed by
 // `claude agents`). Settings such as CLAUDE_CODE_USE_BEDROCK are kept.
 func forgetParentSession() {
-	for _, k := range []string{
-		"CLAUDECODE", "AI_AGENT", "CLAUDE_PID", "CLAUDE_EFFORT",
-		"CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_SSE_PORT",
-		"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_BRIDGE_SESSION_ID",
-		"CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_CHILD_NOTES_DIR",
-		"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
-		"CLAUDE_JOB_DIR", "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS",
-	} {
+	for k := range agent.LeakedEnv {
 		_ = os.Unsetenv(k)
 	}
 }

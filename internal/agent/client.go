@@ -8,7 +8,9 @@ import (
 	"io"
 	"net"
 	"os/exec"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/hashicorp/yamux"
 )
@@ -91,11 +93,25 @@ func (c *Client) open(r Req) (net.Conn, *bufio.Reader, []byte, error) {
 }
 
 func (c *Client) call(r Req, out any) error {
-	st, _, line, err := c.open(r)
+	d := 30 * time.Second
+	if r.Op == "run" {
+		d = time.Duration(r.Timeout+10) * time.Second
+	}
+	st, err := c.sess.Open()
 	if err != nil {
 		return err
 	}
+	_ = st.SetDeadline(time.Now().Add(d))
+	b, _ := json.Marshal(r)
+	if _, err := st.Write(append(b, '\n')); err != nil {
+		st.Close()
+		return err
+	}
+	line, err := bufio.NewReader(st).ReadBytes('\n')
 	st.Close()
+	if err != nil {
+		return err
+	}
 	var e struct {
 		Error string `json:"error"`
 	}
@@ -128,8 +144,44 @@ func (c *Client) Resize(id string, cols, rows int) error {
 	return c.call(Req{Op: "resize", ID: id, Cols: cols, Rows: rows}, nil)
 }
 
-// Kill ends a terminal's program (SIGTERM).
-func (c *Client) Kill(id string) error { return c.call(Req{Op: "kill", ID: id}, nil) }
+// Kill ends a terminal's program (its process group): SIGTERM, or SIGKILL with force.
+// Killing an ended terminal forgets it.
+func (c *Client) Kill(id string, force bool) error {
+	return c.call(Req{Op: "kill", ID: id, Force: force}, nil)
+}
+
+// Hello returns the agent's version and platform.
+func (c *Client) Hello() (Hello, error) {
+	var h Hello
+	err := c.call(Req{Op: "hello"}, &h)
+	return h, err
+}
+
+// Run runs a short command on the agent's host and returns its output.
+func (c *Client) Run(cmd []string, stdin string, timeout time.Duration) (RunResult, error) {
+	var r RunResult
+	err := c.call(Req{Op: "run", Cmd: cmd, Stdin: stdin, Timeout: int(timeout / time.Second)}, &r)
+	return r, err
+}
+
+// Upgrade replaces the agent with bin in place (unix). The connection drops when it works;
+// reconnect afterwards.
+func (c *Client) Upgrade(bin string) error {
+	err := c.call(Req{Op: "upgrade", Cmd: []string{bin}}, nil)
+	if err != nil && (errors.Is(err, io.EOF) || strings.Contains(err.Error(), "closed") || strings.Contains(err.Error(), "timeout")) {
+		return nil // the agent exec'd: the stream died with the old process
+	}
+	return err
+}
+
+// Shutdown ends every program the agent holds, then the agent.
+func (c *Client) Shutdown() error {
+	err := c.call(Req{Op: "shutdown"}, nil)
+	if err != nil && (errors.Is(err, io.EOF) || strings.Contains(err.Error(), "closed")) {
+		return nil
+	}
+	return err
+}
 
 // Attach returns a stream that first carries the terminal's current screen, then live output;
 // bytes written to it are keyboard input. Close it to detach.

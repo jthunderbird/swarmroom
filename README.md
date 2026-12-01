@@ -2,21 +2,21 @@
 
 One window for all of your Claude Code sessions, on this computer and over SSH. You get real terminals and split panes. [promptpad](https://github.com/jthunderbird/promptpad) is there for the prompts you haven't sent yet, and [hivewire](https://github.com/jthunderbird/hivewire) for watching every subagent live. Both are built in: swarmroom is a single executable with nothing else to install.
 
-swarmroom doesn't replace Claude Code. It drives the `claude` CLI you already use, so sessions behave exactly as they do in a terminal. Claude Code's own supervisor keeps them running in the background, and they keep running when you close swarmroom.
+swarmroom doesn't replace Claude Code. It drives the `claude` CLI you already use, so sessions behave exactly as they do in a terminal. Sessions and terminals run inside **swarmroom's agent** on each host, a small tmux-like holder built into swarmroom. They keep running when you close swarmroom, reload the page or lose the network, and you come back to exactly the screen you left.
 
 ## What it does
 
 - **Every session, however it started.** The sidebar lists sessions by host, most recently active first, under the names you know from `/resume`, such as "OBD2 support feasibility assessment". Each one has a status (working, needs you, idle, stale, logged out, host offline) and a **Remote Control** pill that shows whether it's reachable from claude.ai and the Claude app.
-- **Open any session in a pane.** Background sessions attach directly (`claude attach` in a real terminal). A session started in some other terminal is moved into swarmroom when you open it. swarmroom closes it there and resumes it in the background, with the same conversation, name and Remote Control. If it's in the middle of a turn, swarmroom waits for the turn to finish first.
+- **Open any session in a pane.** Sessions started in swarmroom open straight away. A session started in some other terminal is moved into swarmroom when you open it: swarmroom closes it there and resumes it in its agent (about a second), with the same conversation, name and Remote Control. If it's in the middle of a turn, swarmroom waits for the turn to finish first. Background sessions (`claude --bg`) attach directly with `claude attach`.
 - **A workspace per session.** Clicking a session shows its own workspace: the session plus whatever you split in beside it (terminals, hivewire, promptpad, even other sessions). Click another session and back, and the first one is exactly as you left it. Workspaces are kept by swarmroom, so they survive restarts and look the same from every device.
 - **Real split panes**, like VS Code. Split any pane right or down, split those panes again, drag the dividers, and maximize one pane.
 - **Progress, not blank panes.** Starting, taking over or attaching a session shows what it's doing and how long it has taken.
 - **Terminals** on any host, opened beside a session in the session's own folder.
-- **New sessions.** Pick a host, folder, model, permission mode and first prompt. Remote Control is **on by default** (you can change that in Settings), and each session can opt out.
+- **New sessions.** Pick a host, folder, model, permission mode and first prompt. The session runs on that host, in its agent, and its pane shows it at once. Remote Control is **on by default** (you can change that in Settings), and each session can opt out.
 - **Promptpad, built in.** It's at the top left (Alt+P). Open it full screen, or as a pane next to your sessions. It follows swarmroom's light or dark theme. Its workspace is a real file that swarmroom keeps, along with its settings and GitHub sign-in, so it's loaded and ready on every device. GitHub sign-in goes through swarmroom, because GitHub refuses that request from a browser.
 - **Copy and paste in terminals:** Ctrl+V pastes. Ctrl+C copies when text is selected, and otherwise interrupts as usual.
 - **Hivewire, built in.** It runs as soon as swarmroom starts and sits right under Promptpad (Alt+H). Open it full screen, or as a pane that shows only the subagents of the session you're in.
-- **Remote hosts over SSH** use your normal OpenSSH setup (`~/.ssh/config`, keys, agent), the same as VS Code Remote-SSH. Nothing is installed on the remote host. It only needs `claude` on its PATH. If the host wants a password, swarmroom asks for it once. Then it can install its own key on the host (recommended, and the password is not kept), remember the password, or use it only until swarmroom restarts.
+- **Remote hosts over SSH** use your normal OpenSSH setup (`~/.ssh/config`, keys, agent), the same as VS Code Remote-SSH. On first connect swarmroom copies its agent to `~/.swarmroom/bin/` on the host (Linux x86-64 and ARM64; it's built into every release, so swarmroom on Windows can do this too). There's nothing for you to install, and no tmux. The host only needs `claude` on its PATH. One SSH connection per host carries every terminal. If the host wants a password, swarmroom asks for it once. Then it can install its own key on the host (recommended, and the password is not kept), remember the password, or use it only until swarmroom restarts.
 - **Phone friendly.** Below 768 px the sidebar becomes a drawer, and splits still work.
 
 ## Run it
@@ -33,6 +33,9 @@ swarmroom listens on **all network interfaces on port 7878**, so you can open `h
 | `--listen` | `0.0.0.0:7878` | Address to serve on. Use `127.0.0.1:7878` to allow this computer only. |
 | `--open` | `true` | Open the app window on start (Edge or Chrome `--app`, else your browser). |
 | `--no-hivewire` | off | Don't run the built-in hivewire. |
+| `--no-agent` | off | Run terminals inside swarmroom itself, as before the agent (they end when swarmroom does), and start sessions with `claude --bg`. |
+
+`swarmroom agent stop` ends every session and terminal the agent on this computer holds, and the agent itself. The agent starts again the next time swarmroom needs it.
 | `--config` | `~/.config/swarmroom/config.json` | Settings: SSH hosts and the Remote Control default. |
 
 ### Access
@@ -51,6 +54,8 @@ swarmroom stores nothing about the sessions themselves: Claude Code owns them, a
 | `promptpad/files/` | promptpad's workspace files (`workspace.ppad` and any you open or save) |
 | `promptpad/kv.json` | promptpad's settings, GitHub sign-in and sync state |
 
+Each host's agent keeps its socket, log and a list of what it holds in `~/.swarmroom/` (and its binaries in `~/.swarmroom/bin/` on remote hosts).
+
 Which workspace is open, and the light or dark theme, are per browser.
 
 ## How it works
@@ -61,15 +66,16 @@ Which workspace is open, and the light or dark theme, are per browser.
 | Session names | The last `custom-title` (`/rename`, `--name`) or `ai-title` line in the session's transcript, which is the same name `/resume` shows |
 | Remote Control on or off | `bridgeSessionId` in `~/.claude/sessions/<pid>.json`. This file is undocumented, so the check could break when Claude Code changes |
 | Logged out | `claude auth status` |
-| Open a session in a pane | `claude attach <id>` in a pseudo-terminal (ConPTY on Windows) |
-| Open a session started elsewhere | End that process (SIGTERM), then `claude --bg --resume <session id> --name … [--remote-control …]`. A session dropped to a shell (its session file says `shell`) is not mid-turn and is taken over right away |
-| New session | `claude --bg --name … [--remote-control …] -- "<prompt>"` |
+| Open a session in a pane | Its terminal in the agent; a background session gets `claude attach <id>` there |
+| Open a session started elsewhere | End that process (SIGTERM), then `claude --resume <session id> [--remote-control …]` in the agent. A session dropped to a shell (its session file says `shell`) is not mid-turn and is taken over right away |
+| New session | `claude --session-id <new id> --name … [--remote-control …] -- "<prompt>"` in the agent |
 | Stop, respawn, remove | `claude stop`, `claude respawn`, `claude rm` |
-| Remote hosts | The same commands over `ssh` (ControlMaster keeps one connection per host on Linux and macOS) |
+| Remote hosts | `ssh host ~/.swarmroom/bin/<version>/swarmroom-agent agent stdio`: one connection per host carries the terminals and the status polls. An older agent is upgraded in place when swarmroom connects, and the programs it holds keep running |
+| The agent | One per user per host, on a unix socket. It owns each pseudo-terminal and keeps a terminal emulator for each, so a new viewer gets the current screen, not a replay. Unix only so far; on Windows, terminals run inside swarmroom |
 | Hivewire | [`github.com/jthunderbird/hivewire/service`](https://github.com/jthunderbird/hivewire), compiled in and served at `/hivewire/` |
 | Promptpad | The latest promptpad release's single-file web build, compiled in and served at `/promptpad/` |
 
-Terminals live in the swarmroom process, not in the browser, so a reload or a second device picks up where you left off. An attach pane that nobody is watching closes after a few minutes, and the session itself keeps running.
+Terminals live in the agent, not in swarmroom or the browser, so a restart, a reload or a second device picks up where you left off. On Windows (until the agent comes there) they live in the swarmroom process.
 
 ## Build from source
 
@@ -87,7 +93,8 @@ Every push to `main` builds Linux, Windows and macOS binaries and publishes a re
 ## Not done yet
 
 - Login page.
-- Hivewire shows agents from this computer only. Remote hosts don't get their own hivewire tunneled back yet.
+- Hivewire shows agents from this computer only. The agent can already serve hivewire on remote hosts; the UI for it is next.
+- The agent on Windows (sessions on Windows itself then survive swarmroom closing too), and other harnesses (Codex, OpenCode, omp).
 - There's no "send this promptpad block to that session" button yet. Copy the prompt in promptpad and paste it into the session.
 - Remote Control can't be switched on or off for a session that's already running. In that session, type `/remote-control` instead.
 - Android app: later, as a thin client of the same web UI.

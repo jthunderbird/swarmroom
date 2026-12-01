@@ -98,7 +98,7 @@ func (s *Server) pollLoop() {
 				titles := h.Local() || prev == nil || time.Since(s.titlesAt[h.ID]) > 20*time.Second
 				s.mu.Unlock()
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				snap := claude.Probe(ctx, h, titles, prev)
+				snap := claude.Probe(ctx, h, titles, prev, s.agentScript(h))
 				cancel()
 				s.mu.Lock()
 				if titles && snap.Reachable {
@@ -117,6 +117,11 @@ func (s *Server) pollLoop() {
 				}
 				s.snaps[h.ID] = snap
 				s.mu.Unlock()
+				// keep every reachable host's agent connected, so terminals held there are
+				// listed (also right after swarmroom restarts) and polls go through it
+				if (snap.Reachable || h.Local()) && s.connectedAgent(h.ID) == nil && !agentsOff() {
+					_, _ = s.agentFor(h)
+				}
 				mu.Lock()
 				busy[h.ID] = false
 				mu.Unlock()
@@ -270,6 +275,30 @@ func (s *Server) newSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, errors.New("unknown host"))
 		return
 	}
+	if !agentsOff() {
+		if _, err := s.agentFor(h); err == nil {
+			// an interactive session in the host's agent: we pick its id, so the UI can show it
+			// before claude has registered it
+			sid := newUUID()
+			args, err := req.NewSession.InteractiveArgs(sid)
+			if err != nil {
+				fail(w, 400, err)
+				return
+			}
+			bin := "claude"
+			if h.Local() {
+				bin = hosts.ClaudeBin()
+			}
+			t, err := s.startHeld(h, "claude", sid, req.Name, req.Cwd, append([]string{bin}, args...), 120, 32)
+			if err != nil {
+				fail(w, 500, err)
+				return
+			}
+			s.poke()
+			writeJSON(w, map[string]string{"id": sid, "term": t.ID})
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	id, err := claude.Start(ctx, h, req.NewSession)
@@ -345,7 +374,7 @@ func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	if sess.Kind != "background" && os.Getenv("SWARMROOM_NO_AGENT") == "" {
+	if sess.Kind != "background" && !agentsOff() {
 		if _, err := s.agentFor(h); err == nil {
 			t0 := time.Now()
 			resume := sess.SessionID
@@ -398,7 +427,7 @@ func (s *Server) newTerm(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("kind must be shell or attach"))
 		return
 	}
-	if os.Getenv("SWARMROOM_NO_AGENT") == "" {
+	if !agentsOff() {
 		if _, err := s.agentFor(h); err == nil {
 			s.newHeldTerm(w, h, req.Kind, req.Cwd, req.Session, req.Cols, req.Rows)
 			return
@@ -431,7 +460,7 @@ func (s *Server) newTerm(w http.ResponseWriter, r *http.Request) {
 func (s *Server) killTerm(w http.ResponseWriter, r *http.Request) {
 	if host, aid, ok := splitAgentID(r.URL.Query().Get("id")); ok {
 		if c := s.connectedAgent(host); c != nil {
-			_ = c.Kill(aid)
+			_ = c.Kill(aid, r.URL.Query().Get("force") == "1")
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 		return
@@ -603,6 +632,7 @@ func (s *Server) addHost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hosts.Disconnect(h) // a shared connection may still use the old login
+	s.forgetAgent(h.ID)
 	if okk, _, msg := hosts.Check(ctx, h); !okk {
 		fail(w, 400, errors.New(msg))
 		return
@@ -628,6 +658,7 @@ func (s *Server) delHost(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if h, ok := s.host(id); ok {
 		hosts.Disconnect(h)
+		s.forgetAgent(h.ID)
 	}
 	s.pwMu.Lock()
 	delete(s.passwords, id)

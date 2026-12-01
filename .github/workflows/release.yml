@@ -30,6 +30,8 @@ jobs:
         run: cd web && npm ci && npm run build
       - name: Bundle the latest promptpad
         run: make promptpad
+      - name: Build the agents for remote hosts
+        run: make agents
       - name: Test
         run: |
           go vet ./...

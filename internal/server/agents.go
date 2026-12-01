@@ -1,123 +1,258 @@
 package server
 
-// Terminals held by swarmroom's agent (proof of concept, branch poc/agent). Each host gets one
-// agent: this computer's runs as a detached daemon; a remote host's is this same binary,
-// copied to ~/.swarmroom/bin over ssh on first use and reached with `ssh host … agent stdio`.
-// Terminals there survive swarmroom restarts and network drops. Their ids are
-// "a.<host>.<agent id>".
+// Terminals held by swarmroom's agent (internal/agent). Each host gets one agent: this
+// computer's is this same binary run as a detached daemon; a remote host's is the
+// swarmroom-agent build embedded in this release, copied to ~/.swarmroom/bin/<version>/ over
+// ssh on first use and reached with `ssh host … agent stdio`. Terminals there survive
+// swarmroom restarts and network drops. Their ids are "a.<host>.<agent id>".
+//
+// An agent of another version is upgraded in place when swarmroom connects. When a host has
+// no agent (Windows here, or a remote OS without a bundled agent), swarmroom falls back to
+// terminals in its own process and background sessions, as before.
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
-	"net/http"
-	"strconv"
-
-	"crypto/sha256"
+	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/coder/websocket"
-	"io"
 	"log"
+	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/jthunderbird/swarmroom/internal/agent"
 	"github.com/jthunderbird/swarmroom/internal/hosts"
 	"github.com/jthunderbird/swarmroom/internal/term"
 )
 
+type agentConn struct {
+	mu      sync.Mutex // serializes dialing this host
+	c       *agent.Client
+	err     error
+	tried   time.Time
+	version string
+}
+
 type agentConns struct {
 	mu sync.Mutex
-	c  map[string]*agent.Client
+	m  map[string]*agentConn
 }
 
-var (
-	selfHashOnce sync.Once
-	selfHash     string
-)
-
-func binHash() string {
-	selfHashOnce.Do(func() {
-		self, _ := os.Executable()
-		f, err := os.Open(self)
-		if err != nil {
-			selfHash = "unknown"
-			return
-		}
-		defer f.Close()
-		h := sha256.New()
-		_, _ = io.Copy(h, f)
-		selfHash = hex.EncodeToString(h.Sum(nil))[:12]
-	})
-	return selfHash
-}
-
-func (s *Server) agentFor(h hosts.Host) (*agent.Client, error) {
+func (s *Server) agentSlot(id string) *agentConn {
 	s.ag.mu.Lock()
 	defer s.ag.mu.Unlock()
-	if s.ag.c == nil {
-		s.ag.c = map[string]*agent.Client{}
+	if s.ag.m == nil {
+		s.ag.m = map[string]*agentConn{}
 	}
-	if c := s.ag.c[h.ID]; c != nil && !c.Closed() {
-		return c, nil
+	if s.ag.m[id] == nil {
+		s.ag.m[id] = &agentConn{}
 	}
-	var c *agent.Client
-	var err error
+	return s.ag.m[id]
+}
+
+func agentsOff() bool { return os.Getenv("SWARMROOM_NO_AGENT") != "" }
+
+// agentFor returns h's agent, connecting (and deploying or upgrading it) if needed. After a
+// failure it waits 30 s before trying again, so a host without an agent costs nothing.
+func (s *Server) agentFor(h hosts.Host) (*agent.Client, error) {
+	if agentsOff() {
+		return nil, errors.New("agents are turned off (--no-agent)")
+	}
+	slot := s.agentSlot(h.ID)
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	if slot.c != nil && !slot.c.Closed() {
+		return slot.c, nil
+	}
+	if slot.err != nil && time.Since(slot.tried) < 30*time.Second {
+		return nil, slot.err
+	}
+	slot.tried = time.Now()
 	t0 := time.Now()
-	if h.Local() {
-		c, err = agent.DialLocal()
-	} else {
-		c, err = dialRemoteAgent(h)
-	}
+	c, ver, err := connectAgent(h)
+	slot.c, slot.err, slot.version = c, err, ver
 	if err != nil {
+		log.Printf("agent on %s: %v", h.ID, err)
 		return nil, err
 	}
-	log.Printf("agent on %s connected in %s", h.ID, time.Since(t0).Round(time.Millisecond))
-	s.ag.c[h.ID] = c
+	log.Printf("agent %s on %s connected in %s", ver, h.ID, time.Since(t0).Round(time.Millisecond))
 	return c, nil
 }
 
-// connectedAgent returns a host's agent only if already connected (for listing).
+// connectedAgent returns a host's agent only if it is already connected.
 func (s *Server) connectedAgent(id string) *agent.Client {
-	s.ag.mu.Lock()
-	defer s.ag.mu.Unlock()
-	if c := s.ag.c[id]; c != nil && !c.Closed() {
-		return c
+	slot := s.agentSlot(id)
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	if slot.c != nil && !slot.c.Closed() {
+		return slot.c
 	}
 	return nil
 }
 
-func dialRemoteAgent(h hosts.Host) (*agent.Client, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+// forgetAgent drops a host's connection (its login changed, or it was removed).
+func (s *Server) forgetAgent(id string) {
+	slot := s.agentSlot(id)
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	if slot.c != nil {
+		slot.c.Close()
+	}
+	slot.c, slot.err = nil, nil
+}
+
+// connectAgent connects to h's agent, starting it and bringing it to this build's version.
+func connectAgent(h hosts.Host) (*agent.Client, string, error) {
+	if h.Local() {
+		want := agent.SelfVersion()
+		self, err := os.Executable()
+		if err != nil {
+			return nil, "", err
+		}
+		return dialAndUpgrade(agent.DialLocal, want, self)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	out, err := h.Script(ctx, "uname -sm").Output()
 	if err != nil {
-		return nil, fmt.Errorf("ssh: %v", err)
+		return nil, "", fmt.Errorf("ssh: %v", err)
 	}
-	want := map[string]string{"linux amd64": "Linux x86_64", "linux arm64": "Linux aarch64"}[runtime.GOOS+" "+runtime.GOARCH]
-	if strings.TrimSpace(string(out)) != want {
-		return nil, fmt.Errorf("no agent for %q in this build", strings.TrimSpace(string(out)))
-	}
-	bin := ".swarmroom/bin/swarmroom-" + binHash()
-	if h.Script(ctx, "test -x \"$HOME\"/"+bin).Run() != nil {
+	goos, goarch := platformOf(strings.TrimSpace(string(out)))
+	bin, ver, ok := agent.Bundled(goos, goarch)
+	if !ok && goos == runtime.GOOS && goarch == runtime.GOARCH && runtime.GOOS != "windows" {
+		// a development build without bundled agents: the same OS can run this binary itself
 		self, _ := os.Executable()
-		f, err := os.Open(self)
+		if bin, err = os.ReadFile(self); err == nil {
+			ver, ok = agent.SelfVersion(), true
+		}
+	}
+	if !ok {
+		return nil, "", fmt.Errorf("no agent for %q in this build", strings.TrimSpace(string(out)))
+	}
+	dir := ".swarmroom/bin/" + ver
+	path := dir + "/swarmroom-agent"
+	if h.Script(ctx, `test -x "$HOME"/`+path).Run() != nil {
+		t0 := time.Now()
+		cp := h.Script(ctx, `mkdir -p "$HOME"/`+dir+` && cat > "$HOME"/`+path+`.tmp && chmod 700 "$HOME"/`+path+`.tmp && mv "$HOME"/`+path+`.tmp "$HOME"/`+path)
+		cp.Stdin = bytes.NewReader(bin)
+		hosts.NoWindow(cp)
+		if o, err := cp.CombinedOutput(); err != nil {
+			return nil, "", fmt.Errorf("copy agent: %v %s", err, strings.TrimSpace(string(o)))
+		}
+		log.Printf("agent %s copied to %s in %s", ver, h.ID, time.Since(t0).Round(time.Millisecond))
+		// keep only this version and the previous one around
+		_ = h.Script(ctx, `cd "$HOME"/.swarmroom/bin 2>/dev/null && ls -t | tail -n +3 | while read d; do [ "$d" != `+hosts.Quote(ver)+` ] && rm -rf -- "$d"; done; true`).Run()
+	}
+	dial := func() (*agent.Client, error) {
+		cmd := h.Script(context.Background(), `exec "$HOME"/`+path+` agent stdio`)
+		hosts.NoWindow(cmd)
+		return agent.DialCmd(cmd)
+	}
+	return dialAndUpgrade(dial, ver, "$HOME/"+path)
+}
+
+// dialAndUpgrade connects, and if the agent runs another version, upgrades it in place to bin
+// (its terminals stay alive) and connects again.
+func dialAndUpgrade(dial func() (*agent.Client, error), want, bin string) (*agent.Client, string, error) {
+	c, err := dial()
+	if err != nil {
+		return nil, "", err
+	}
+	hi, err := c.Hello()
+	if err != nil {
+		c.Close()
+		return nil, "", fmt.Errorf("agent hello: %v", err)
+	}
+	if hi.Version == want || !hi.Upgrade {
+		return c, hi.Version, nil
+	}
+	if strings.HasPrefix(bin, "$HOME/") {
+		// the agent resolves paths itself; give it an absolute one
+		r, err := c.Run([]string{"sh", "-c", `printf %s "$HOME"`}, "", 10*time.Second)
+		if err != nil {
+			c.Close()
+			return nil, "", err
+		}
+		bin = r.Stdout + bin[len("$HOME"):]
+	}
+	log.Printf("agent: upgrading %s to %s", hi.Version, want)
+	_ = c.Upgrade(bin)
+	c.Close()
+	for i := 0; i < 50; i++ {
+		time.Sleep(100 * time.Millisecond)
+		c, err = dial()
+		if err != nil {
+			continue
+		}
+		if hi, err = c.Hello(); err == nil {
+			return c, hi.Version, nil
+		}
+		c.Close()
+	}
+	return nil, "", fmt.Errorf("agent did not come back after upgrading: %v", err)
+}
+
+func platformOf(uname string) (goos, goarch string) {
+	f := strings.Fields(uname)
+	if len(f) < 2 {
+		return "", ""
+	}
+	goos = strings.ToLower(f[0])
+	switch f[1] {
+	case "x86_64", "amd64":
+		goarch = "amd64"
+	case "aarch64", "arm64":
+		goarch = "arm64"
+	default:
+		goarch = f[1]
+	}
+	return goos, goarch
+}
+
+// agentScript runs a probe script through h's agent (no new ssh connection per poll), or
+// returns ok=false when the host has no connected agent.
+func (s *Server) agentScript(h hosts.Host) func(ctx context.Context, script string) ([]byte, error) {
+	if h.Local() {
+		return nil
+	}
+	c := s.connectedAgent(h.ID)
+	if c == nil {
+		return nil
+	}
+	return func(ctx context.Context, script string) ([]byte, error) {
+		timeout := 30 * time.Second
+		if d, ok := ctx.Deadline(); ok {
+			timeout = time.Until(d)
+		}
+		r, err := c.Run([]string{"sh", "-c", hosts.RemotePath + script}, "", timeout)
 		if err != nil {
 			return nil, err
 		}
-		defer f.Close()
-		t0 := time.Now()
-		cp := h.Script(ctx, "mkdir -p \"$HOME\"/.swarmroom/bin && cat > \"$HOME\"/"+bin+".tmp && chmod 700 \"$HOME\"/"+bin+".tmp && mv \"$HOME\"/"+bin+".tmp \"$HOME\"/"+bin)
-		cp.Stdin = f
-		if o, err := cp.CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("copy agent: %v %s", err, o)
+		out := []byte(r.Stdout + r.Stderr)
+		if r.Error != "" {
+			return out, errors.New(r.Error)
 		}
-		log.Printf("agent copied to %s in %s", h.ID, time.Since(t0).Round(time.Millisecond))
+		return out, nil
 	}
-	return agent.DialCmd(h.Script(context.Background(), "exec \"$HOME\"/"+bin+" agent stdio"))
+}
+
+// newUUID returns a random (version 4) UUID, for claude --session-id.
+func newUUID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b[:])
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
 func agentTermID(host, id string) string { return "a." + host + "." + id }
@@ -135,7 +270,7 @@ func splitAgentID(id string) (host, aid string, ok bool) {
 }
 
 func toTermInfo(host string, i agent.Info) term.Info {
-	t := term.Info{ID: agentTermID(host, i.ID), Host: host, Kind: i.Meta["kind"], Session: i.Meta["session"], Title: i.Meta["name"], Cwd: i.Meta["cwd"], Alive: i.Alive, Started: i.Started, Viewers: i.Viewers}
+	t := term.Info{ID: agentTermID(host, i.ID), Host: host, Kind: i.Meta["kind"], Session: i.Meta["session"], Title: i.Meta["name"], Cwd: i.Meta["cwd"], Alive: i.Alive, Started: i.Started, Viewers: i.Viewers, Orphan: i.Orphan}
 	if t.Kind == "" {
 		t.Kind = "shell"
 	}
@@ -145,15 +280,13 @@ func toTermInfo(host string, i agent.Info) term.Info {
 	return t
 }
 
-// agentTerms lists every connected agent's terminals, and pids of the programs they hold.
+// agentTerms lists every connected agent's terminals, and the pids of the programs they hold
+// (a session whose pid is held opens straight into its terminal).
 func (s *Server) agentTerms() ([]term.Info, map[string]map[int]string) {
 	var out []term.Info
 	pids := map[string]map[int]string{}
 	for _, h := range s.allHosts() {
 		c := s.connectedAgent(h.ID)
-		if c == nil && h.Local() {
-			c, _ = s.agentFor(h) // the local agent may hold terminals from before a restart
-		}
 		if c == nil {
 			continue
 		}
@@ -164,9 +297,6 @@ func (s *Server) agentTerms() ([]term.Info, map[string]map[int]string) {
 		pids[h.ID] = map[int]string{}
 		for _, i := range l {
 			t := toTermInfo(h.ID, i)
-			if !i.Alive && time.Since(i.Started) > time.Hour {
-				continue
-			}
 			out = append(out, t)
 			if i.Alive {
 				pids[h.ID][i.PID] = t.ID
@@ -176,24 +306,34 @@ func (s *Server) agentTerms() ([]term.Info, map[string]map[int]string) {
 	return out, pids
 }
 
-// startHeld runs a program on h inside its agent. cmd runs through sh on remote hosts.
+// startHeld runs a program on h inside its agent. On remote hosts the command runs through sh
+// so ~ and the usual install folders on PATH resolve there.
 func (s *Server) startHeld(h hosts.Host, kind, session, name, cwd string, cmd []string, cols, rows int) (term.Info, error) {
 	c, err := s.agentFor(h)
 	if err != nil {
 		return term.Info{}, err
 	}
 	r := agent.Req{Cmd: cmd, Dir: cwd, Cols: cols, Rows: rows, Meta: map[string]string{"kind": kind, "session": session, "name": name, "cwd": cwd}}
-	if !h.Local() {
-		// resolve ~ and PATH on the remote side
+	if h.Local() {
+		if home, _ := os.UserHomeDir(); cwd == "~" || strings.HasPrefix(cwd, "~/") {
+			cwd = filepath.Join(home, strings.TrimPrefix(cwd, "~"))
+			r.Dir = cwd
+		}
+		if st, err := os.Stat(cwd); cwd != "" && (err != nil || !st.IsDir()) {
+			return term.Info{}, fmt.Errorf("no such folder: %s", cwd)
+		}
+	} else {
 		r.Dir = ""
-		line := "PATH=\"$HOME/.local/bin:$HOME/.claude/local:$HOME/bin:/usr/local/bin:$PATH\"; export PATH; exec"
+		line := hosts.RemotePath + "exec"
 		for _, a := range cmd {
 			line += " " + hosts.Quote(a)
 		}
-		r.Cmd = []string{"sh", "-c", hosts.CdThen(cwd, line)}
-		if cwd == "" {
-			r.Cmd = []string{"sh", "-c", line}
+		dir := cwd
+		if dir == "" {
+			dir = "~" // the agent itself runs in /
 		}
+		line = "cd " + hosts.QuoteHome(dir) + " || exit 1; " + line
+		r.Cmd = []string{"sh", "-c", line}
 	}
 	i, err := c.Start(r)
 	if err != nil {

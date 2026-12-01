@@ -1,17 +1,21 @@
 //go:build unix
 
-// Package agent holds harness terminals for swarmroom, dtach/tmux style (proof of concept).
+// Package agent holds terminals for swarmroom, dtach/tmux style, so harness sessions outlive
+// swarmroom restarts, browser reloads and network drops.
 //
-// The agent is one daemon per user per host. It owns pseudo-terminals, keeps a virtual
-// terminal emulator per terminal (so a new viewer gets the exact current screen, not a byte
-// replay), and outlives every client. Clients talk to it over a unix socket; remote clients
-// reach the same socket through `ssh host srpoc stdio`. Each connection is a yamux session,
-// so one ssh connection carries any number of terminals plus HTTP (hivewire).
+// The agent is one daemon per user per host (`swarmroom agent daemon`). It owns the
+// pseudo-terminals, keeps a terminal emulator per terminal so a new viewer gets the exact
+// current screen (not a byte replay), and outlives every client. Clients talk to it over a
+// unix socket; swarmroom reaches a remote host's agent through `ssh host … agent stdio`. Each
+// connection is a yamux session and each request a stream, so one ssh connection carries any
+// number of terminals plus HTTP (hivewire).
 package agent
 
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +25,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -36,7 +42,10 @@ import (
 	"github.com/jthunderbird/hivewire/service"
 )
 
-func stateDir() string {
+const scrollbackLines = 2000
+
+// StateDir holds the socket, log and terminal list: ~/.swarmroom, or $SWARMROOM_AGENT_DIR.
+func StateDir() string {
 	if d := os.Getenv("SWARMROOM_AGENT_DIR"); d != "" {
 		return d
 	}
@@ -44,7 +53,15 @@ func stateDir() string {
 	return filepath.Join(h, ".swarmroom")
 }
 
-func SockPath() string { return filepath.Join(stateDir(), "agent.sock") }
+// SockPath is the agent's unix socket.
+func SockPath() string { return filepath.Join(StateDir(), "agent.sock") }
+
+func termsFile() string { return filepath.Join(StateDir(), "terms.json") }
+
+type viewer struct {
+	ch     chan []byte
+	resync atomic.Bool // fell behind: send a fresh snapshot instead of the dropped output
+}
 
 type term struct {
 	Info
@@ -52,24 +69,37 @@ type term struct {
 	wait func() error // waits for the program to exit
 	mu   sync.Mutex
 	emu  *vt.Emulator
-	raw  []byte // raw output tail, for comparison with the emulator snapshot
-	subs map[chan []byte]struct{}
+	subs map[*viewer]struct{}
 	dec  map[int]bool // DEC private modes the program turned on (mouse, bracketed paste, ...)
 	// watched mirrors len(subs) without the lock: the emulator's reply reader runs while
-	// pump holds mu inside emu.Write, so it must never take mu.
+	// runEmu holds emuMu inside emu.Write, so it must never wait for mu.
 	watched atomic.Int32
 	// The emulator runs behind the output path: pump hands it chunks through q so viewers
 	// get output at full speed even when the emulator (about 12 MB/s) falls behind.
-	// emuMu guards emu and dec; pending counts queued chunks (Add only under mu).
+	// emuMu guards emu, dec and osc; pending counts queued ops (Add only under mu).
 	emuMu   sync.Mutex
 	q       chan emuOp
 	pending sync.WaitGroup
-	osc     oscFilter // guarded by emuMu
+	osc     oscFilter
+	ended   time.Time
 }
 
 type emuOp struct {
 	data       []byte
 	cols, rows int
+}
+
+func newTerm(info Info, p ptyIO, wait func() error) *term {
+	t := &term{Info: info, p: p, wait: wait, emu: vt.NewEmulator(info.Cols, info.Rows),
+		subs: map[*viewer]struct{}{}, dec: map[int]bool{}, q: make(chan emuOp, 4096)}
+	t.emu.SetScrollbackSize(scrollbackLines)
+	t.emu.SetCallbacks(vt.Callbacks{
+		EnableMode:  func(m ansi.Mode) { t.setMode(m, true) },
+		DisableMode: func(m ansi.Mode) { t.setMode(m, false) },
+	})
+	go t.runEmu()
+	t.startReplies()
+	return t
 }
 
 func (t *term) runEmu() {
@@ -90,16 +120,18 @@ func (t *term) runEmu() {
 func (t *term) settled() { t.pending.Wait() }
 
 type agent struct {
-	mu    sync.Mutex
-	terms map[string]*term
-	hive  http.Handler
-	ln    net.Listener
-	hiveE error
-	hOnce sync.Once
+	mu      sync.Mutex
+	terms   map[string]*term
+	orphans []Info // programs from a previous agent that crashed (see terms.json)
+	ln      net.Listener
+	hive    http.Handler
+	hiveE   error
+	hOnce   sync.Once
 }
 
+// RunDaemon runs the agent until it is told to shut down.
 func RunDaemon() error {
-	_ = os.MkdirAll(stateDir(), 0o700)
+	_ = os.MkdirAll(StateDir(), 0o700)
 	if c, err := net.Dial("unix", SockPath()); err == nil {
 		c.Close()
 		return errors.New("agent already running")
@@ -111,12 +143,21 @@ func RunDaemon() error {
 	}
 	_ = os.Chmod(SockPath(), 0o600)
 	a := &agent{terms: map[string]*term{}}
+	a.loadOrphans()
 	return a.serve(ln)
 }
 
 func (a *agent) serve(ln net.Listener) error {
 	a.ln = ln
-	log.Printf("agent %d listening on %s", os.Getpid(), SockPath())
+	log.Printf("agent %s pid %d listening on %s", SelfVersion(), os.Getpid(), SockPath())
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	signal.Ignore(syscall.SIGHUP)
+	go func() {
+		<-sig
+		a.shutdown()
+	}()
+	go a.collect()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -126,57 +167,95 @@ func (a *agent) serve(ln net.Listener) error {
 	}
 }
 
-// spawnDaemon starts the daemon detached from this process (new session, no terminal).
+// shutdown ends every held program (its whole process group), then exits. Programs ignore
+// the hangup of a closed pty, so they must be ended explicitly.
+func (a *agent) shutdown() {
+	a.mu.Lock()
+	var ts []*term
+	for _, t := range a.terms {
+		ts = append(ts, t)
+	}
+	a.mu.Unlock()
+	for _, t := range ts {
+		t.signal(syscall.SIGTERM)
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for _, t := range ts {
+		for time.Now().Before(deadline) && t.alive() {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if t.alive() {
+			t.signal(syscall.SIGKILL)
+		}
+	}
+	_ = os.Remove(SockPath())
+	_ = os.Remove(termsFile())
+	log.Printf("agent shut down")
+	os.Exit(0)
+}
+
+func (t *term) alive() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.Alive
+}
+
+// signal sends sig to the program's process group (the program leads its own session).
+func (t *term) signal(sig syscall.Signal) {
+	if t.PID > 0 {
+		if syscall.Kill(-t.PID, sig) != nil {
+			_ = syscall.Kill(t.PID, sig)
+		}
+	}
+}
+
+// SpawnDaemon starts the daemon detached from this process (new session, no terminal).
 func SpawnDaemon() error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	_ = os.MkdirAll(stateDir(), 0o700)
-	lf, err := os.OpenFile(filepath.Join(stateDir(), "agent.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	_ = os.MkdirAll(StateDir(), 0o700)
+	lf, err := os.OpenFile(filepath.Join(StateDir(), "agent.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
+	defer lf.Close()
 	c := exec.Command(self, "agent", "daemon")
 	c.Stdout, c.Stderr, c.Stdin = lf, lf, nil
+	c.Dir = "/"
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	c.Env = cleanEnv(os.Environ())
 	if err := c.Start(); err != nil {
 		return err
 	}
-	go c.Wait()
-	for i := 0; i < 50; i++ {
+	go func() { _ = c.Wait() }()
+	for i := 0; i < 100; i++ {
 		if cn, err := net.Dial("unix", SockPath()); err == nil {
 			cn.Close()
 			return nil
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return errors.New("agent did not start")
+	return errors.New("agent did not start (see " + filepath.Join(StateDir(), "agent.log") + ")")
 }
 
 // cleanEnv drops variables a parent Claude Code session would leak into harnesses (they
 // make a claude think it is that session's child, or borrow its name). Settings such as
 // CLAUDE_CODE_USE_BEDROCK stay.
 func cleanEnv(env []string) []string {
-	drop := map[string]bool{"CLAUDECODE": true, "AI_AGENT": true, "CLAUDE_PID": true, "CLAUDE_EFFORT": true,
-		"CLAUDE_CODE_ENTRYPOINT": true, "CLAUDE_CODE_EXECPATH": true, "CLAUDE_CODE_SSE_PORT": true,
-		"CLAUDE_CODE_SESSION_ID": true, "CLAUDE_CODE_SESSION_ATTENDED": true, "CLAUDE_CODE_BRIDGE_SESSION_ID": true,
-		"CLAUDE_CODE_CHILD_SESSION": true, "CLAUDE_CODE_CHILD_NOTES_DIR": true, "CLAUDE_CODE_MESSAGING_SOCKET": true,
-		"CLAUDE_CODE_MESSAGING_TOKEN": true, "CLAUDE_JOB_DIR": true, "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS": true,
-		"SSH_CONNECTION": true, "SSH_CLIENT": true, "SSH_TTY": true}
 	var out []string
 	for _, e := range env {
 		k, _, _ := strings.Cut(e, "=")
-		if !drop[k] {
+		if !LeakedEnv[k] && k != "SSH_CONNECTION" && k != "SSH_CLIENT" && k != "SSH_TTY" {
 			out = append(out, e)
 		}
 	}
 	return out
 }
 
-// runStdio bridges stdin/stdout to the daemon socket, starting the daemon if needed.
-// This is what swarmroom runs on a remote host over ssh.
+// RunStdio bridges stdin/stdout to the daemon socket, starting the daemon if needed.
+// swarmroom runs this on a remote host over ssh.
 func RunStdio() error {
 	c, err := net.Dial("unix", SockPath())
 	if err != nil {
@@ -192,6 +271,20 @@ func RunStdio() error {
 	go func() { _, _ = io.Copy(os.Stdout, c); done <- struct{}{} }()
 	<-done
 	return nil
+}
+
+// Stop asks a running agent to end its programs and exit.
+func Stop() error {
+	c, err := net.Dial("unix", SockPath())
+	if err != nil {
+		return errors.New("no agent is running")
+	}
+	cl, err := Dial(c)
+	if err != nil {
+		return err
+	}
+	defer cl.Close()
+	return cl.Shutdown()
 }
 
 func (a *agent) serveConn(c net.Conn) {
@@ -213,6 +306,8 @@ func (a *agent) serveConn(c net.Conn) {
 
 func reply(w io.Writer, v any) { b, _ := json.Marshal(v); _, _ = w.Write(append(b, '\n')) }
 
+func replyErr(w io.Writer, err error) { reply(w, map[string]any{"error": err.Error()}) }
+
 func (a *agent) serveStream(st net.Conn) {
 	br := bufio.NewReader(st)
 	line, err := br.ReadBytes('\n')
@@ -226,16 +321,16 @@ func (a *agent) serveStream(st net.Conn) {
 		return
 	}
 	switch r.Op {
-	case "ping":
-		reply(st, map[string]any{"ok": true, "pid": os.Getpid()})
+	case "hello":
+		reply(st, Hello{Version: SelfVersion(), PID: os.Getpid(), OS: runtime.GOOS, Arch: runtime.GOARCH, Upgrade: true})
 	case "ls":
 		reply(st, a.list())
 	case "start":
 		t, err := a.start(r)
 		if err != nil {
-			reply(st, map[string]any{"error": err.Error()})
+			replyErr(st, err)
 		} else {
-			reply(st, t.snapshotInfo())
+			reply(st, t.info())
 		}
 	case "resize":
 		if t := a.get(r.ID); t != nil {
@@ -243,9 +338,7 @@ func (a *agent) serveStream(st net.Conn) {
 		}
 		reply(st, map[string]any{"ok": true})
 	case "kill":
-		if t := a.get(r.ID); t != nil && t.PID > 0 {
-			_ = syscall.Kill(t.PID, syscall.SIGTERM)
-		}
+		a.kill(r.ID, r.Force)
 		reply(st, map[string]any{"ok": true})
 	case "snap":
 		if t := a.get(r.ID); t != nil {
@@ -257,19 +350,60 @@ func (a *agent) serveStream(st net.Conn) {
 			t.mu.Unlock()
 			reply(st, map[string]any{"text": s})
 		} else {
-			reply(st, map[string]any{"error": "no such terminal"})
+			replyErr(st, errors.New("no such terminal"))
 		}
+	case "run":
+		reply(st, run(r))
 	case "upgrade":
-		err := a.upgrade(r.Cmd[0])
-		reply(st, map[string]any{"error": fmt.Sprint(err)})
+		if len(r.Cmd) != 1 {
+			replyErr(st, errors.New("upgrade needs the new binary"))
+			break
+		}
+		replyErr(st, a.upgrade(r.Cmd[0])) // only replies if the upgrade failed
+	case "shutdown":
+		reply(st, map[string]any{"ok": true})
+		st.Close()
+		a.shutdown()
 	case "attach":
 		a.attach(st, br, r)
 		return
 	case "http":
 		a.serveHTTP(st, br)
 		return
+	default:
+		replyErr(st, fmt.Errorf("unknown op %q", r.Op))
 	}
 	st.Close()
+}
+
+// run executes a short command (sh -c) for swarmroom's probes, so a remote poll needs no new
+// ssh connection.
+func run(r Req) RunResult {
+	if len(r.Cmd) == 0 {
+		return RunResult{Error: "no command"}
+	}
+	timeout := time.Duration(r.Timeout) * time.Second
+	if timeout <= 0 || timeout > 5*time.Minute {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	c := exec.CommandContext(ctx, r.Cmd[0], r.Cmd[1:]...)
+	c.Dir = r.Dir
+	c.Env = append(cleanEnv(os.Environ()), r.Env...)
+	var out, errb strings.Builder
+	c.Stdout, c.Stderr = &out, &errb
+	if r.Stdin != "" {
+		c.Stdin = strings.NewReader(r.Stdin)
+	}
+	err := c.Run()
+	res := RunResult{Stdout: out.String(), Stderr: errb.String()}
+	if ee, ok := err.(*exec.ExitError); ok {
+		res.Code = ee.ExitCode() // not an error for the caller: it reads the code
+	} else if err != nil {
+		res.Error, res.Code = err.Error(), -1
+	}
+	return res
 }
 
 func (a *agent) get(id string) *term {
@@ -278,35 +412,70 @@ func (a *agent) get(id string) *term {
 	return a.terms[id]
 }
 
-func (a *agent) list() []Info {
+func (a *agent) kill(id string, force bool) {
+	sig := syscall.SIGTERM
+	if force {
+		sig = syscall.SIGKILL
+	}
+	if t := a.get(id); t != nil {
+		if t.alive() {
+			t.signal(sig)
+		} else {
+			a.mu.Lock()
+			delete(a.terms, id) // killing an ended terminal forgets it
+			a.mu.Unlock()
+		}
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := []Info{}
+	for i, o := range a.orphans {
+		if o.ID == id {
+			if o.PID > 0 && syscall.Kill(-o.PID, sig) != nil {
+				_ = syscall.Kill(o.PID, sig)
+			}
+			a.orphans = append(a.orphans[:i], a.orphans[i+1:]...)
+			break
+		}
+	}
+	a.saveLocked()
+}
+
+func (a *agent) list() []Info {
+	a.mu.Lock()
+	ts := make([]*term, 0, len(a.terms))
 	for _, t := range a.terms {
-		out = append(out, t.snapshotInfo())
+		ts = append(ts, t)
+	}
+	out := append([]Info{}, a.orphans...)
+	a.mu.Unlock()
+	for _, t := range ts {
+		out = append(out, t.info())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Started.Before(out[j].Started) })
 	return out
 }
 
-func (t *term) snapshotInfo() Info {
+func (t *term) info() Info {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	i := t.Info
 	i.Viewers = len(t.subs)
-	t.emuMu.Lock()
-	if i.Meta == nil {
-		i.Meta = map[string]string{}
-	} else {
-		m := map[string]string{}
-		for k, v := range i.Meta {
-			m[k] = v
-		}
-		i.Meta = m
+	t.mu.Unlock()
+	m := map[string]string{}
+	for k, v := range i.Meta {
+		m[k] = v
 	}
-	i.Meta["title"] = t.osc.Title
+	t.emuMu.Lock()
+	m["title"] = t.osc.Title
 	t.emuMu.Unlock()
+	i.Meta = m
 	return i
+}
+
+func newID() string {
+	b := make([]byte, 5)
+	_, _ = rand.Read(b)
+	return "t" + hex.EncodeToString(b)
 }
 
 func (a *agent) start(r Req) (*term, error) {
@@ -314,7 +483,7 @@ func (a *agent) start(r Req) (*term, error) {
 		return nil, errors.New("no command")
 	}
 	if r.ID == "" {
-		r.ID = fmt.Sprintf("t%d", time.Now().UnixNano()%1e9)
+		r.ID = newID()
 	}
 	if a.get(r.ID) != nil {
 		return nil, errors.New("id in use")
@@ -334,21 +503,12 @@ func (a *agent) start(r Req) (*term, error) {
 		p.Close()
 		return nil, err
 	}
-	t := &term{
-		Info: Info{ID: r.ID, Cmd: r.Cmd, PID: c.Process.Pid, Alive: true, Cols: r.Cols, Rows: r.Rows, Started: time.Now(), Meta: r.Meta},
-		p:    p, wait: c.Wait, emu: vt.NewEmulator(r.Cols, r.Rows), subs: map[chan []byte]struct{}{}, dec: map[int]bool{}, q: make(chan emuOp, 4096),
-	}
-	go t.runEmu()
-	t.emu.SetScrollbackSize(5000)
-	t.emu.SetCallbacks(vt.Callbacks{
-		EnableMode:  func(m ansi.Mode) { t.setMode(m, true) },
-		DisableMode: func(m ansi.Mode) { t.setMode(m, false) },
-	})
-	t.startReplies()
+	t := newTerm(Info{ID: r.ID, Cmd: r.Cmd, PID: c.Process.Pid, Alive: true, Cols: r.Cols, Rows: r.Rows, Started: time.Now(), Meta: r.Meta}, p, c.Wait)
 	a.mu.Lock()
 	a.terms[t.ID] = t
+	a.saveLocked()
 	a.mu.Unlock()
-	go t.pump()
+	go a.pump(t)
 	return t, nil
 }
 
@@ -359,10 +519,8 @@ func (t *term) startReplies() {
 		b := make([]byte, 4096)
 		for {
 			n, err := t.emu.Read(b)
-			if n > 0 {
-				if t.watched.Load() == 0 {
-					_, _ = t.p.Write(b[:n])
-				}
+			if n > 0 && t.watched.Load() == 0 {
+				_, _ = t.p.Write(b[:n])
 			}
 			if err != nil {
 				return
@@ -377,9 +535,7 @@ func (t *term) setMode(m ansi.Mode, on bool) {
 	}
 }
 
-const rawTail = 512 << 10
-
-func (t *term) pump() {
+func (a *agent) pump(t *term) {
 	// The program's exit, not the pty's EOF, ends a terminal: the parent's copy of the slave
 	// (and any orphaned grandchildren) can keep the pty open forever (seen with opencode).
 	exited := make(chan error, 1)
@@ -413,14 +569,11 @@ loop:
 			t.mu.Lock()
 			t.pending.Add(1)
 			t.q <- emuOp{data: chunk}
-			t.raw = append(t.raw, chunk...)
-			if len(t.raw) > 2*rawTail {
-				t.raw = append([]byte(nil), t.raw[len(t.raw)-rawTail:]...)
-			}
-			for ch := range t.subs {
+			for v := range t.subs {
 				select {
-				case ch <- chunk:
+				case v.ch <- chunk:
 				default:
+					v.resync.Store(true)
 				}
 			}
 			t.mu.Unlock()
@@ -433,23 +586,46 @@ loop:
 	}
 	t.mu.Lock()
 	t.Alive = false
-	t.Exit = fmt.Sprint(err)
-	for ch := range t.subs {
-		close(ch)
+	t.Exit = "exited"
+	if err != nil {
+		t.Exit = err.Error()
 	}
-	t.subs = map[chan []byte]struct{}{}
+	t.ended = time.Now()
+	for v := range t.subs {
+		close(v.ch)
+	}
+	t.subs = map[*viewer]struct{}{}
 	t.watched.Store(0)
 	close(t.q)
 	t.mu.Unlock()
 	t.p.Close()
+	a.mu.Lock()
+	a.saveLocked()
+	a.mu.Unlock()
 	go func() { // unblock the reader goroutine
 		for range reads {
 		}
 	}()
 }
 
+// collect forgets terminals that ended more than 10 minutes ago and nobody is watching.
+func (a *agent) collect() {
+	for range time.Tick(time.Minute) {
+		a.mu.Lock()
+		for id, t := range a.terms {
+			t.mu.Lock()
+			old := !t.Alive && len(t.subs) == 0 && time.Since(t.ended) > 10*time.Minute
+			t.mu.Unlock()
+			if old {
+				delete(a.terms, id)
+			}
+		}
+		a.mu.Unlock()
+	}
+}
+
 func (t *term) resize(cols, rows int) {
-	if cols <= 0 || rows <= 0 {
+	if cols <= 0 || rows <= 0 || cols > 1000 || rows > 500 {
 		return
 	}
 	t.mu.Lock()
@@ -464,15 +640,19 @@ func (t *term) resize(cols, rows int) {
 }
 
 // snapshot renders the current state as bytes that rebuild it on a fresh terminal of the
-// same size: scrollback, screen, cursor and the modes the program turned on. Called with t.mu held.
+// same size: scrollback, screen, cursor and the modes the program turned on. Call with mu held.
 func (t *term) snapshot() []byte {
 	t.settled()
 	t.emuMu.Lock()
 	defer t.emuMu.Unlock()
+	return render(t.emu, t.dec, t.Rows)
+}
+
+func render(emu *vt.Emulator, dec map[int]bool, rows int) []byte {
 	var b strings.Builder
 	b.WriteString("\x1b[!p\x1b[0m\x1b[H\x1b[2J\x1b[3J") // soft reset, clear screen and scrollback
-	alt := t.dec[1049] || t.dec[1047] || t.dec[47]
-	if sb := t.emu.Scrollback(); sb != nil {
+	alt := dec[1049] || dec[1047] || dec[47]
+	if sb := emu.Scrollback(); sb != nil {
 		for _, l := range sb.Lines() {
 			b.WriteString(l.Render())
 			b.WriteString("\x1b[0m\r\n")
@@ -481,13 +661,13 @@ func (t *term) snapshot() []byte {
 	if alt {
 		b.WriteString("\x1b[?1049h\x1b[H\x1b[2J")
 	}
-	// the screen is exactly Rows lines, so after writing it the receiving terminal's screen
+	// the screen is exactly rows lines, so after writing it the receiving terminal's screen
 	// (same size) holds the same rows and absolute cursor positions line up
-	lines := strings.Split(t.emu.Render(), "\n")
-	for len(lines) < t.Rows {
+	lines := strings.Split(emu.Render(), "\n")
+	for len(lines) < rows {
 		lines = append(lines, "")
 	}
-	for i, l := range lines[:t.Rows] {
+	for i, l := range lines[:rows] {
 		if i > 0 {
 			b.WriteString("\r\n")
 		}
@@ -495,14 +675,19 @@ func (t *term) snapshot() []byte {
 		b.WriteString(strings.TrimRight(l, "\r"))
 	}
 	b.WriteString("\x1b[0m")
-	for m, on := range t.dec {
-		if on && m != 1049 && m != 1047 && m != 47 {
-			fmt.Fprintf(&b, "\x1b[?%dh", m)
+	modes := make([]int, 0, len(dec))
+	for m, on := range dec {
+		if on && m != 1049 && m != 1047 && m != 47 && m != 25 {
+			modes = append(modes, m)
 		}
 	}
-	pos := t.emu.CursorPosition()
+	sort.Ints(modes)
+	for _, m := range modes {
+		fmt.Fprintf(&b, "\x1b[?%dh", m)
+	}
+	pos := emu.CursorPosition()
 	fmt.Fprintf(&b, "\x1b[%d;%dH", pos.Y+1, pos.X+1)
-	if t.emu.CursorHidden() {
+	if emu.CursorHidden() {
 		b.WriteString("\x1b[?25l")
 	} else {
 		b.WriteString("\x1b[?25h")
@@ -514,25 +699,21 @@ func (a *agent) attach(st net.Conn, br *bufio.Reader, r Req) {
 	defer st.Close()
 	t := a.get(r.ID)
 	if t == nil {
-		reply(st, map[string]any{"error": "no such terminal"})
+		replyErr(st, errors.New("no such terminal"))
 		return
 	}
 	t.resize(r.Cols, r.Rows)
-	ch := make(chan []byte, 512)
+	v := &viewer{ch: make(chan []byte, 1024)}
 	t.mu.Lock()
-	var first []byte
-	if r.Raw {
-		first = append([]byte(nil), t.raw...)
-	} else {
-		first = t.snapshot()
-	}
+	first := t.snapshot()
 	alive := t.Alive
 	if alive {
-		t.subs[ch] = struct{}{}
+		t.subs[v] = struct{}{}
 		t.watched.Store(int32(len(t.subs)))
 	}
+	cols, rows := t.Cols, t.Rows
 	t.mu.Unlock()
-	reply(st, map[string]any{"ok": true, "cols": t.Cols, "rows": t.Rows, "alive": alive})
+	reply(st, map[string]any{"ok": true, "cols": cols, "rows": rows, "alive": alive})
 	if _, err := st.Write(first); err != nil || !alive {
 		return
 	}
@@ -540,39 +721,107 @@ func (a *agent) attach(st net.Conn, br *bufio.Reader, r Req) {
 		b := make([]byte, 32<<10)
 		for {
 			n, err := br.Read(b)
-			if n > 0 {
-				t.mu.Lock()
-				ok := t.Alive
-				t.mu.Unlock()
-				if ok {
-					_, _ = t.p.Write(b[:n])
-				}
+			if n > 0 && t.alive() {
+				_, _ = t.p.Write(b[:n])
 			}
 			if err != nil {
-				t.mu.Lock()
-				if _, ok := t.subs[ch]; ok {
-					delete(t.subs, ch)
-					close(ch)
-					t.watched.Store(int32(len(t.subs)))
-				}
-				t.mu.Unlock()
+				t.unsubscribe(v)
 				return
 			}
 		}
 	}()
-	for chunk := range ch {
+	for chunk := range v.ch {
+		if v.resync.Load() {
+			// output was dropped for this viewer: replace what it has with the current screen
+			t.mu.Lock()
+			for len(v.ch) > 0 {
+				<-v.ch
+			}
+			v.resync.Store(false)
+			chunk = t.snapshot()
+			t.mu.Unlock()
+		}
 		if _, err := st.Write(chunk); err != nil {
 			break
 		}
 	}
+	t.unsubscribe(v)
+}
+
+func (t *term) unsubscribe(v *viewer) {
 	t.mu.Lock()
-	if _, ok := t.subs[ch]; ok {
-		delete(t.subs, ch)
-		close(ch)
+	defer t.mu.Unlock()
+	if _, ok := t.subs[v]; ok {
+		delete(t.subs, v)
+		close(v.ch)
 		t.watched.Store(int32(len(t.subs)))
 	}
-	t.mu.Unlock()
 }
+
+// ---- terms.json: what the agent holds, so programs orphaned by a crash can be found ----
+
+type savedEntry struct {
+	ID      string            `json:"id"`
+	PID     int               `json:"pid"`
+	Cmd     []string          `json:"cmd"`
+	Meta    map[string]string `json:"meta,omitempty"`
+	Started time.Time         `json:"started"`
+}
+
+// saveLocked writes the list of live programs. Call with a.mu held.
+func (a *agent) saveLocked() {
+	var l []savedEntry
+	for _, t := range a.terms {
+		t.mu.Lock()
+		if t.Alive {
+			l = append(l, savedEntry{ID: t.ID, PID: t.PID, Cmd: t.Cmd, Meta: t.Meta, Started: t.Started})
+		}
+		t.mu.Unlock()
+	}
+	for _, o := range a.orphans {
+		l = append(l, savedEntry{ID: o.ID, PID: o.PID, Cmd: o.Cmd, Meta: o.Meta, Started: o.Started})
+	}
+	b, _ := json.Marshal(l)
+	tmp := termsFile() + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, termsFile())
+	}
+}
+
+// loadOrphans lists programs a previous agent held that are still running: that agent died
+// without ending them, so their terminals are gone. They are shown so they can be ended (a
+// Claude session can also be taken over again).
+func (a *agent) loadOrphans() {
+	b, err := os.ReadFile(termsFile())
+	if err != nil {
+		return
+	}
+	var l []savedEntry
+	_ = json.Unmarshal(b, &l)
+	for _, e := range l {
+		if e.PID <= 0 || syscall.Kill(e.PID, 0) != nil || !sameProgram(e.PID, e.Cmd) {
+			continue
+		}
+		a.orphans = append(a.orphans, Info{ID: e.ID, Cmd: e.Cmd, PID: e.PID, Alive: false, Orphan: true,
+			Exit: "orphaned: the agent stopped unexpectedly", Started: e.Started, Meta: e.Meta})
+	}
+	if len(a.orphans) > 0 {
+		log.Printf("found %d programs orphaned by a previous agent", len(a.orphans))
+	}
+	a.saveLocked()
+}
+
+// sameProgram checks that pid still runs cmd (pids are reused).
+func sameProgram(pid int, cmd []string) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return runtime.GOOS != "linux" // no /proc (macOS): trust the pid
+	}
+	args := strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
+	return len(args) > 0 && len(cmd) > 0 && filepath.Base(args[0]) == filepath.Base(cmd[0])
+}
+
+// ---- HTTP (hivewire) ----
 
 // serveHTTP serves hivewire (started on first use) over this stream.
 func (a *agent) serveHTTP(st net.Conn, br *bufio.Reader) {

@@ -17,8 +17,6 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 	"golang.org/x/sys/unix"
 )
 
@@ -51,26 +49,49 @@ type savedTerm struct {
 type savedState struct {
 	Listener uintptr     `json:"listener"`
 	Terms    []savedTerm `json:"terms"`
+	Orphans  []Info      `json:"orphans,omitempty"`
 }
 
-func clearCloexec(fd uintptr) error {
-	_, err := unix.FcntlInt(fd, unix.F_SETFD, 0)
+func setCloexec(fd uintptr, on bool) error {
+	flag := 0
+	if on {
+		flag = unix.FD_CLOEXEC
+	}
+	_, err := unix.FcntlInt(fd, unix.F_SETFD, flag)
 	return err
 }
 
+// upgrade replaces this agent with bin in the same process. It only returns on failure, and
+// then everything is as it was.
 func (a *agent) upgrade(bin string) error {
+	if st, err := os.Stat(bin); err != nil || st.IsDir() || st.Mode()&0o111 == 0 {
+		return fmt.Errorf("not an executable: %s", bin)
+	}
 	ul, ok := a.ln.(*net.UnixListener)
 	if !ok {
 		return errors.New("not a unix listener")
 	}
-	lf, err := ul.File() // dup; keep the original open so the socket survives
+	lf, err := ul.File() // a dup; the original stays open so the socket survives either way
 	if err != nil {
 		return err
 	}
+	defer lf.Close()
 	st := savedState{Listener: lf.Fd()}
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	var locked []*term
+	var fds []uintptr
+	undo := func() {
+		for _, fd := range fds {
+			_ = setCloexec(fd, true)
+		}
+		for _, t := range locked {
+			t.mu.Unlock()
+		}
+	}
 	for _, t := range a.terms {
 		t.mu.Lock() // held until exec: pumps stop handing out output
+		locked = append(locked, t)
 		if !t.Alive {
 			continue
 		}
@@ -79,24 +100,32 @@ func (a *agent) upgrade(bin string) error {
 		title := t.osc.Title
 		t.emuMu.Unlock()
 		fd := t.p.Fd()
-		st.Terms = append(st.Terms, savedTerm{Info: t.Info, FD: fd, Snap: snap, Title: title})
-		if err := clearCloexec(fd); err != nil {
+		if err := setCloexec(fd, false); err != nil {
+			undo()
 			return err
 		}
+		fds = append(fds, fd)
+		st.Terms = append(st.Terms, savedTerm{Info: t.Info, FD: fd, Snap: snap, Title: title})
 	}
-	if err := clearCloexec(lf.Fd()); err != nil {
+	st.Orphans = a.orphans
+	if err := setCloexec(lf.Fd(), false); err != nil {
+		undo()
 		return err
 	}
-	path := filepath.Join(stateDir(), "upgrade.json")
+	fds = append(fds, lf.Fd())
+	path := filepath.Join(StateDir(), "upgrade.json")
 	b, _ := json.Marshal(st)
 	if err := os.WriteFile(path, b, 0o600); err != nil {
+		undo()
 		return err
 	}
-	log.Printf("upgrading to %s with %d terminals", bin, len(st.Terms))
-	return syscall.Exec(bin, []string{bin, "agent", "adopt", path}, os.Environ())
+	log.Printf("upgrading %s to %s with %d terminals", SelfVersion(), bin, len(st.Terms))
+	err = syscall.Exec(bin, []string{bin, "agent", "adopt", path}, os.Environ())
+	undo()
+	return err
 }
 
-// runAdopt is the new binary's entry after an in-place upgrade.
+// RunAdopt is the new binary's entry after an in-place upgrade.
 func RunAdopt(path string) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -111,34 +140,33 @@ func RunAdopt(path string) error {
 	if err != nil {
 		return err
 	}
-	a := &agent{terms: map[string]*term{}}
+	_ = setCloexec(st.Listener, true)
+	a := &agent{terms: map[string]*term{}, orphans: st.Orphans}
 	for _, s := range st.Terms {
+		_ = setCloexec(s.FD, true)
 		_ = unix.SetNonblock(int(s.FD), true)
-		f := os.NewFile(s.FD, "pty")
-		t := &term{Info: s.Info, p: &filePty{File: f, fd: s.FD}, emu: vt.NewEmulator(s.Cols, s.Rows),
-			subs: map[chan []byte]struct{}{}, dec: map[int]bool{}, q: make(chan emuOp, 4096)}
 		pid := s.PID
-		t.wait = func() error {
+		wait := func() error {
 			var ws syscall.WaitStatus
-			_, err := syscall.Wait4(pid, &ws, 0, nil)
-			if err == nil && ws.ExitStatus() != 0 {
-				return fmt.Errorf("exit status %d", ws.ExitStatus())
+			for {
+				_, err := syscall.Wait4(pid, &ws, 0, nil)
+				if err == syscall.EINTR {
+					continue
+				}
+				if err == nil && ws.ExitStatus() != 0 {
+					return fmt.Errorf("exit status %d", ws.ExitStatus())
+				}
+				return err
 			}
-			return err
 		}
-		t.emu.SetScrollbackSize(5000)
-		t.emu.SetCallbacks(vt.Callbacks{
-			EnableMode:  func(m ansi.Mode) { t.setMode(m, true) },
-			DisableMode: func(m ansi.Mode) { t.setMode(m, false) },
-		})
+		t := newTerm(s.Info, &filePty{File: os.NewFile(s.FD, "pty"), fd: s.FD}, wait)
 		t.osc.Title = s.Title
-		go t.runEmu()
 		t.pending.Add(1)
 		t.q <- emuOp{data: s.Snap}
-		t.startReplies()
 		a.terms[t.ID] = t
-		go t.pump()
+		go a.pump(t)
 	}
-	log.Printf("agent %d adopted %d terminals", os.Getpid(), len(st.Terms))
+	a.saveLocked()
+	log.Printf("agent %s pid %d adopted %d terminals", SelfVersion(), os.Getpid(), len(st.Terms))
 	return a.serve(ln)
 }

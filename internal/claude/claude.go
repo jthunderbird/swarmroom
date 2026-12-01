@@ -117,7 +117,14 @@ echo "@@END@@"`
 
 // Probe reads the session state of h. With titles it also reads each session's title from
 // its transcript (the name you see in /resume); otherwise known holds the last titles read.
-func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]string) Snapshot {
+// ScriptRunner runs a shell script on a remote host and returns its combined output.
+// swarmroom passes one that goes through the host's agent, so a poll needs no new ssh login.
+type ScriptRunner func(ctx context.Context, script string) ([]byte, error)
+
+func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]string, runScript ScriptRunner) Snapshot {
+	if runScript == nil {
+		runScript = func(ctx context.Context, script string) ([]byte, error) { return run(ctx, h.Script(ctx, script)) }
+	}
 	start := time.Now()
 	snap := Snapshot{At: start, Titles: known}
 	var active, agents, files, auth, ver []byte
@@ -145,7 +152,7 @@ func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]stri
 		if titles {
 			script = "SR_TITLES=1\n" + script
 		}
-		out, err := run(ctx, h.Script(ctx, script))
+		out, err := runScript(ctx, script)
 		if !bytes.Contains(out, []byte("@@END@@")) && !bytes.Contains(out, []byte("@@NOCLAUDE@@")) {
 			snap.Error = strings.TrimSpace(firstLine(string(out)))
 			if snap.Error == "" && err != nil {
@@ -362,6 +369,20 @@ type NewSession struct {
 	Prompt         string `json:"prompt"`
 	// Resume continues an existing conversation (by session id) instead of starting a new one.
 	Resume string `json:"resume,omitempty"`
+}
+
+// InteractiveArgs are the claude arguments for n as an interactive session with the given
+// session id, for a terminal held by swarmroom's agent.
+func (n NewSession) InteractiveArgs(sessionID string) ([]string, error) {
+	a, err := n.Args()
+	if err != nil {
+		return nil, err
+	}
+	a = a[1:] // drop --bg
+	if n.Resume == "" && sessionID != "" {
+		a = append([]string{"--session-id", sessionID}, a...)
+	}
+	return a, nil
 }
 
 var safeWord = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]*$`)
