@@ -269,6 +269,7 @@ function sessionMode(v: Extract<View, { k: 'session' }>): string {
   if (!s) return pending.has(v.host + '|' + v.id) && Date.now() - pending.get(v.host + '|' + v.id)! < 60000 ? 'starting' : (h?.polled ? 'gone' : 'loading');
   if (h && !h.reachable) return 'offline';
   if (s.ui === 'loggedout') return 'loggedout';
+  if (s.held) return 'held';
   if (!s.running) return 'stale';
   if (s.kind !== 'background') return 'external';
   return 'attach';
@@ -278,7 +279,7 @@ function bodyKey(v: View): string {
     case 'session': {
       const s = findSession(v.host, v.id);
       const t = s ? takeovers.get(takeKey(s.host, s.sessionId)) : undefined;
-      return `s|${v.host}|${v.id}|${sessionMode(v)}|${t ? t.state + (t.msg ?? '') : ''}`;
+      return `s|${v.host}|${v.id}|${sessionMode(v)}|${s?.held ?? ''}|${t ? t.state + (t.msg ?? '') : ''}`;
     }
     case 'term': return `t|${v.id}|${termOf(v.id) ? 'ok' : S ? 'gone' : 'loading'}`;
     case 'pad': return 'pad';
@@ -363,7 +364,14 @@ function makeBody(l: Leaf, key: string): Body {
     const h = hostOf(v.host);
     const mode = sessionMode(v);
     const hn = esc(h?.name ?? v.host);
-    if (mode === 'attach' && s) {
+    if (mode === 'held' && s?.held) {
+      const ld = loader(el, `Opening ${s.name}…`);
+      b.tv = new TermView(s.held);
+      b.tv.onFirstData = () => ld.done();
+      b.tv.onExit = () => { ld.done(); el.insertAdjacentHTML('beforeend', card('Session ended', 'Claude Code exited in this terminal. The conversation is on disk.', '')); };
+      el.prepend(b.tv.el);
+      if (focus === l.id) b.tv.focus();
+    } else if (mode === 'attach' && s) {
       const ld = loader(el, `Attaching to ${s.name}…`);
       const reattach = () => { bodies.get(l.id)?.dispose(); bodies.delete(l.id); refreshPanes(); };
       ld.onRetry(reattach);
@@ -994,7 +1002,7 @@ function driveTakeovers() {
   for (const l of leaves()) {
     if (l.v.k !== 'session') continue;
     const s = findSession(l.v.host, l.v.id);
-    if (!s || s.kind === 'background' || !s.running || s.ui === 'loggedout' || s.ui === 'offline') continue;
+    if (!s || s.kind === 'background' || s.held || !s.running || s.ui === 'loggedout' || s.ui === 'offline') continue;
     const k = takeKey(s.host, s.sessionId);
     const t = takeovers.get(k);
     const asked = wantTake.has(wsKeyOf(s));

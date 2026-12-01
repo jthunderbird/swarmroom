@@ -5,6 +5,7 @@ export interface Session {
   kind: 'background' | 'interactive' | string; status: string; state: string; waitingFor?: string;
   pid: number; startedAt: number; activity: number; rc: boolean; running: boolean;
   ui: 'working' | 'waiting' | 'idle' | 'stale' | 'failed' | 'loggedout' | 'offline';
+  held?: string; // terminal id when swarmroom's agent holds the session
 }
 export interface HostState {
   id: string; name: string; ssh?: string; local: boolean; polled: boolean; auth: string; needsLogin: boolean;

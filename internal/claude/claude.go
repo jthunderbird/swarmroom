@@ -48,6 +48,8 @@ type Session struct {
 	// UI is the single status the sidebar shows:
 	// working | waiting | idle | stale | failed | loggedout | offline
 	UI string `json:"ui"`
+	// Held is the swarmroom terminal holding this session (it runs in swarmroom's agent).
+	Held string `json:"held,omitempty"`
 }
 
 // Attachable reports whether swarmroom can open the session in a pane.
@@ -445,19 +447,54 @@ func TakeOver(ctx context.Context, h hosts.Host, s Session) (string, error) {
 	}
 	t0 := time.Now()
 	defer func() { log.Printf("takeover %s: done in %s", s.SessionID[:8], time.Since(t0).Round(time.Millisecond)) }()
+	if err := EndOutside(ctx, h, s); err != nil {
+		return "", err
+	}
+	log.Printf("takeover %s: old process ended after %s", s.SessionID[:8], time.Since(t0).Round(time.Millisecond))
+	return Start(ctx, h, NewSession{Cwd: s.Cwd, Name: s.Name, RemoteControl: s.RC, Resume: resume})
+}
+
+// HasTranscript reports whether a session has a conversation on disk to resume.
+func HasTranscript(ctx context.Context, h hosts.Host, sid string) bool {
+	return hasTranscript(ctx, h, sid)
+}
+
+// InteractiveArgs are the claude arguments that resume (or, with resume "", start) a session
+// interactively, for a terminal held by swarmroom's agent.
+func InteractiveArgs(s Session, resume string) []string {
+	var a []string
+	if resume != "" {
+		a = append(a, "--resume", resume)
+	} else if s.Name != "" {
+		a = append(a, "--name", s.Name)
+	}
+	if s.RC {
+		name := s.Name
+		if name == "" {
+			name = "swarmroom"
+		}
+		a = append(a, "--remote-control", name)
+	}
+	return a
+}
+
+// EndOutside ends a session's process (SIGTERM, then SIGKILL after 15 s).
+func EndOutside(ctx context.Context, h hosts.Host, s Session) error {
+	if s.PID <= 0 {
+		return fmt.Errorf("session has no process")
+	}
 	if h.Local() {
 		if err := endProcess(ctx, s.PID); err != nil {
-			return "", err
+			return err
 		}
 	} else {
 		pid := fmt.Sprint(s.PID)
 		script := "kill " + pid + " 2>/dev/null; i=0; while kill -0 " + pid + " 2>/dev/null && [ $i -lt 30 ]; do sleep 0.5; i=$((i+1)); done; kill -0 " + pid + " 2>/dev/null && kill -9 " + pid + "; true"
 		if out, err := run(ctx, h.Script(ctx, script)); err != nil {
-			return "", fmt.Errorf("end session: %s", strings.TrimSpace(firstLine(string(out))))
+			return fmt.Errorf("end session: %s", strings.TrimSpace(firstLine(string(out))))
 		}
 	}
-	log.Printf("takeover %s: old process ended after %s", s.SessionID[:8], time.Since(t0).Round(time.Millisecond))
-	return Start(ctx, h, NewSession{Cwd: s.Cwd, Name: s.Name, RemoteControl: s.RC, Resume: resume})
+	return nil
 }
 
 func hasTranscript(ctx context.Context, h hosts.Host, sid string) bool {

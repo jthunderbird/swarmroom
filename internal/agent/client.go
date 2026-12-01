@@ -1,0 +1,163 @@
+package agent
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os/exec"
+	"sync"
+
+	"github.com/hashicorp/yamux"
+)
+
+// Client is one connection to an agent (local socket or `ssh host … agent stdio`). Every
+// request is its own yamux stream, so one connection carries any number of terminals.
+type Client struct {
+	sess *yamux.Session
+	mu   sync.Mutex
+}
+
+// Dial wraps an established byte stream to an agent.
+func Dial(c io.ReadWriteCloser) (*Client, error) {
+	cfg := yamux.DefaultConfig()
+	cfg.LogOutput = io.Discard
+	s, err := yamux.Client(c, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{sess: s}, nil
+}
+
+// DialCmd runs cmd (for example ssh host agent stdio) and talks to the agent over its stdio.
+func DialCmd(cmd *exec.Cmd) (*Client, error) {
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	go func() { _ = cmd.Wait() }()
+	return Dial(&cmdConn{Reader: out, WriteCloser: in, cmd: cmd})
+}
+
+type cmdConn struct {
+	io.Reader
+	io.WriteCloser
+	cmd *exec.Cmd
+}
+
+func (c *cmdConn) Close() error {
+	c.WriteCloser.Close()
+	if c.cmd.Process != nil {
+		_ = c.cmd.Process.Kill()
+	}
+	return nil
+}
+
+// Closed reports whether the connection is gone.
+func (c *Client) Closed() bool { return c.sess.IsClosed() }
+
+// Close ends the connection (terminals keep running in the agent).
+func (c *Client) Close() error { return c.sess.Close() }
+
+func (c *Client) open(r Req) (net.Conn, *bufio.Reader, []byte, error) {
+	st, err := c.sess.Open()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	b, _ := json.Marshal(r)
+	if _, err := st.Write(append(b, '\n')); err != nil {
+		st.Close()
+		return nil, nil, nil, err
+	}
+	if r.Op == "http" {
+		return st, nil, nil, nil
+	}
+	br := bufio.NewReader(st)
+	line, err := br.ReadBytes('\n')
+	if err != nil {
+		st.Close()
+		return nil, nil, nil, err
+	}
+	return st, br, line, nil
+}
+
+func (c *Client) call(r Req, out any) error {
+	st, _, line, err := c.open(r)
+	if err != nil {
+		return err
+	}
+	st.Close()
+	var e struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(line, &e) == nil && e.Error != "" && e.Error != "<nil>" {
+		return errors.New(e.Error)
+	}
+	if out != nil {
+		return json.Unmarshal(line, out)
+	}
+	return nil
+}
+
+// List returns the agent's terminals.
+func (c *Client) List() ([]Info, error) {
+	var l []Info
+	err := c.call(Req{Op: "ls"}, &l)
+	return l, err
+}
+
+// Start runs a program in a new held terminal.
+func (c *Client) Start(r Req) (Info, error) {
+	r.Op = "start"
+	var i Info
+	err := c.call(r, &i)
+	return i, err
+}
+
+// Resize changes a terminal's size.
+func (c *Client) Resize(id string, cols, rows int) error {
+	return c.call(Req{Op: "resize", ID: id, Cols: cols, Rows: rows}, nil)
+}
+
+// Kill ends a terminal's program (SIGTERM).
+func (c *Client) Kill(id string) error { return c.call(Req{Op: "kill", ID: id}, nil) }
+
+// Attach returns a stream that first carries the terminal's current screen, then live output;
+// bytes written to it are keyboard input. Close it to detach.
+func (c *Client) Attach(id string, cols, rows int) (io.ReadWriteCloser, error) {
+	st, br, line, err := c.open(Req{Op: "attach", ID: id, Cols: cols, Rows: rows})
+	if err != nil {
+		return nil, err
+	}
+	var v struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(line, &v) != nil || !v.OK {
+		st.Close()
+		return nil, fmt.Errorf("attach: %s", v.Error)
+	}
+	return &attached{Conn: st, r: br}, nil
+}
+
+type attached struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (a *attached) Read(p []byte) (int, error) { return a.r.Read(p) }
+
+// HTTPConn opens a stream served by the agent's built-in HTTP handler (hivewire).
+func (c *Client) HTTPConn() (net.Conn, error) {
+	st, _, _, err := c.open(Req{Op: "http"})
+	return st, err
+}

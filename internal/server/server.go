@@ -39,6 +39,7 @@ type Server struct {
 	terms *term.Manager
 	hive  *hive.Hive
 	pad   *pad.Pad
+	ag    agentConns
 
 	mu        sync.Mutex
 	snaps     map[string]claude.Snapshot
@@ -147,7 +148,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/terms", s.newTerm)
 	mux.HandleFunc("DELETE /api/terms", s.killTerm)
 	mux.HandleFunc("GET /api/ws", s.ws)
-	mux.HandleFunc("GET /api/hosts/ssh-config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, append([]string{}, hosts.SSHConfigHosts()...)) })
+	mux.HandleFunc("GET /api/hosts/ssh-config", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, append([]string{}, hosts.SSHConfigHosts()...))
+	})
 	mux.HandleFunc("POST /api/hosts", s.addHost)
 	mux.HandleFunc("POST /api/hosts/test", s.testHost)
 	mux.HandleFunc("DELETE /api/hosts", s.delHost)
@@ -213,12 +216,20 @@ type hostState struct {
 }
 
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
+	aterms, held := s.agentTerms()
 	s.mu.Lock()
 	var hs []hostState
 	for _, h := range s.allHosts() {
 		snap, ok := s.snaps[h.ID]
 		if snap.Sessions == nil {
 			snap.Sessions = []claude.Session{}
+		}
+		if m := held[h.ID]; len(m) > 0 {
+			ss := append([]claude.Session(nil), snap.Sessions...)
+			for i := range ss {
+				ss[i].Held = m[ss[i].PID]
+			}
+			snap.Sessions = ss
 		}
 		auth := h.Auth()
 		h.Password = "" // never sent to the browser
@@ -227,7 +238,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok})
 	}
 	s.mu.Unlock()
-	terms := s.terms.List()
+	terms := append(s.terms.List(), aterms...)
 	sort.Slice(terms, func(i, j int) bool { return terms[i].Started.Before(terms[j].Started) })
 	c := s.cfg.Get()
 	writeJSON(w, map[string]any{
@@ -334,6 +345,32 @@ func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
+	if sess.Kind != "background" && os.Getenv("SWARMROOM_NO_AGENT") == "" {
+		if _, err := s.agentFor(h); err == nil {
+			t0 := time.Now()
+			resume := sess.SessionID
+			if !claude.HasTranscript(ctx, h, sess.SessionID) {
+				resume = ""
+			}
+			if err := claude.EndOutside(ctx, h, *sess); err != nil {
+				fail(w, 500, err)
+				return
+			}
+			bin := "claude"
+			if h.Local() {
+				bin = hosts.ClaudeBin()
+			}
+			t, err := s.startHeld(h, "claude", sess.SessionID, sess.Name, sess.Cwd, append([]string{bin}, claude.InteractiveArgs(*sess, resume)...), 120, 32)
+			if err != nil {
+				fail(w, 500, err)
+				return
+			}
+			log.Printf("takeover %s into agent: %s", sess.SessionID[:8], time.Since(t0).Round(time.Millisecond))
+			s.poke()
+			writeJSON(w, map[string]string{"id": sess.ID, "term": t.ID})
+			return
+		}
+	}
 	id, err := claude.TakeOver(ctx, h, *sess)
 	if err != nil {
 		fail(w, 500, err)
@@ -361,6 +398,14 @@ func (s *Server) newTerm(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("kind must be shell or attach"))
 		return
 	}
+	if os.Getenv("SWARMROOM_NO_AGENT") == "" {
+		if _, err := s.agentFor(h); err == nil {
+			s.newHeldTerm(w, h, req.Kind, req.Cwd, req.Session, req.Cols, req.Rows)
+			return
+		} else {
+			log.Printf("agent on %s: %v (terminal runs in swarmroom)", h.ID, err)
+		}
+	}
 	if req.Kind == "attach" {
 		if t := s.terms.FindAttach(h.ID, req.Session); t != nil {
 			writeJSON(w, t.Info)
@@ -384,6 +429,13 @@ func (s *Server) newTerm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) killTerm(w http.ResponseWriter, r *http.Request) {
+	if host, aid, ok := splitAgentID(r.URL.Query().Get("id")); ok {
+		if c := s.connectedAgent(host); c != nil {
+			_ = c.Kill(aid)
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+		return
+	}
 	s.terms.Kill(r.URL.Query().Get("id"))
 	writeJSON(w, map[string]bool{"ok": true})
 }
@@ -391,6 +443,10 @@ func (s *Server) killTerm(w http.ResponseWriter, r *http.Request) {
 // ws streams a terminal: binary frames carry bytes both ways, text frames carry
 // {"type":"resize","cols":N,"rows":N} from the browser.
 func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
+	if host, aid, ok := splitAgentID(r.URL.Query().Get("id")); ok {
+		s.wsHeld(w, r, host, aid)
+		return
+	}
 	t := s.terms.Get(r.URL.Query().Get("id"))
 	if t == nil {
 		http.Error(w, "no such terminal", 404)

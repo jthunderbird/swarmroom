@@ -41,6 +41,10 @@ func main() {
 		askpass()
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "agent" {
+		runAgent(os.Args[2:])
+		return
+	}
 	listen := flag.String("listen", "0.0.0.0:7878", "address to serve the UI on; if the port is taken the next free one is used")
 	open := flag.Bool("open", true, "open the UI in an app window (Edge/Chrome) or the default browser")
 	noHive := flag.Bool("no-hivewire", false, "do not run the built-in hivewire")
@@ -158,6 +162,7 @@ func forgetParentSession() {
 		"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_BRIDGE_SESSION_ID",
 		"CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_CHILD_NOTES_DIR",
 		"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+		"CLAUDE_JOB_DIR", "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS",
 	} {
 		_ = os.Unsetenv(k)
 	}

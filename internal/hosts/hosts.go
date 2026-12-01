@@ -170,6 +170,9 @@ func CdThen(dir, cmd string) string {
 	return "cd " + quoteHome(dir) + " && " + cmd
 }
 
+// LocalShell is the login shell for terminals on this computer.
+func LocalShell() (string, []string, string) { return localShell() }
+
 func localShell() (string, []string, string) {
 	home, _ := os.UserHomeDir()
 	if runtime.GOOS == "windows" {
