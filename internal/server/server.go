@@ -46,11 +46,26 @@ type Server struct {
 	takeovers map[string]bool // host|sessionId being taken over
 	kick      chan struct{}
 	uiMu      sync.Mutex
+	pwMu      sync.Mutex
+	passwords map[string]string // host id -> password used until swarmroom restarts
+}
+
+// allHosts is the configured hosts with any in-memory password filled in.
+func (s *Server) allHosts() []hosts.Host {
+	hs := s.cfg.AllHosts()
+	s.pwMu.Lock()
+	defer s.pwMu.Unlock()
+	for i := range hs {
+		if hs[i].Password == "" {
+			hs[i].Password = s.passwords[hs[i].ID]
+		}
+	}
+	return hs
 }
 
 // New builds a server and starts polling hosts.
 func New(cfg *config.Store, h *hive.Hive, p *pad.Pad) *Server {
-	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, takeovers: map[string]bool{}, kick: make(chan struct{}, 1)}
+	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, takeovers: map[string]bool{}, passwords: map[string]string{}, kick: make(chan struct{}, 1)}
 	go s.pollLoop()
 	return s
 }
@@ -66,7 +81,7 @@ func (s *Server) pollLoop() {
 	tick := time.NewTicker(2500 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		for _, h := range s.cfg.AllHosts() {
+		for _, h := range s.allHosts() {
 			mu.Lock()
 			if busy[h.ID] {
 				mu.Unlock()
@@ -132,8 +147,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/terms", s.newTerm)
 	mux.HandleFunc("DELETE /api/terms", s.killTerm)
 	mux.HandleFunc("GET /api/ws", s.ws)
-	mux.HandleFunc("GET /api/hosts/ssh-config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, hosts.SSHConfigHosts()) })
+	mux.HandleFunc("GET /api/hosts/ssh-config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, append([]string{}, hosts.SSHConfigHosts()...)) })
 	mux.HandleFunc("POST /api/hosts", s.addHost)
+	mux.HandleFunc("POST /api/hosts/test", s.testHost)
 	mux.HandleFunc("DELETE /api/hosts", s.delHost)
 	mux.HandleFunc("PUT /api/settings", s.settings)
 	mux.HandleFunc("GET /api/ui", s.getUI)
@@ -179,7 +195,7 @@ func fail(w http.ResponseWriter, code int, err error) {
 }
 
 func (s *Server) host(id string) (hosts.Host, bool) {
-	for _, h := range s.cfg.AllHosts() {
+	for _, h := range s.allHosts() {
 		if h.ID == id {
 			return h, true
 		}
@@ -189,7 +205,9 @@ func (s *Server) host(id string) (hosts.Host, bool) {
 
 type hostState struct {
 	hosts.Host
-	Local bool `json:"local"`
+	Auth       string `json:"auth"`
+	NeedsLogin bool   `json:"needsLogin"`
+	Local      bool   `json:"local"`
 	claude.Snapshot
 	Polled bool `json:"polled"`
 }
@@ -197,12 +215,16 @@ type hostState struct {
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	var hs []hostState
-	for _, h := range s.cfg.AllHosts() {
+	for _, h := range s.allHosts() {
 		snap, ok := s.snaps[h.ID]
 		if snap.Sessions == nil {
 			snap.Sessions = []claude.Session{}
 		}
-		hs = append(hs, hostState{Host: h, Local: h.Local(), Snapshot: snap, Polled: ok})
+		auth := h.Auth()
+		h.Password = "" // never sent to the browser
+		low := strings.ToLower(snap.Error)
+		needs := !snap.Reachable && ok && (strings.Contains(low, "permission denied") || strings.Contains(low, "authentication"))
+		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok})
 	}
 	s.mu.Unlock()
 	terms := s.terms.List()
@@ -353,7 +375,7 @@ func (s *Server) newTerm(w http.ResponseWriter, r *http.Request) {
 	if req.Kind == "attach" {
 		title = req.Session
 	}
-	t, err := s.terms.Start(term.Info{Host: h.ID, Kind: req.Kind, Session: req.Session, Title: title, Cwd: req.Cwd}, name, args, dir, req.Cols, req.Rows)
+	t, err := s.terms.Start(term.Info{Host: h.ID, Kind: req.Kind, Session: req.Session, Title: title, Cwd: req.Cwd}, name, args, dir, h.Env(), req.Cols, req.Rows)
 	if err != nil {
 		fail(w, 500, err)
 		return
@@ -431,42 +453,129 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) addHost(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Name, SSH string }
+type hostReq struct {
+	ID       string `json:"id"`  // existing host (login), else empty
+	SSH      string `json:"ssh"` // new host
+	Name     string `json:"name"`
+	Password string `json:"password"`
+	// How to use the password: "key" installs swarmroom's key on the host and forgets the
+	// password, "remember" saves it in the config, "session" keeps it in memory only.
+	Mode string `json:"mode"`
+}
+
+func hostID(dest string) string {
+	return strings.ToLower(strings.NewReplacer("@", "-", ":", "-", ".", "-").Replace(dest))
+}
+
+func validDest(d string) bool {
+	return d != "" && !strings.HasPrefix(d, "-") && !strings.ContainsAny(d, " \t'\"")
+}
+
+// testHost tries to log in to a host (new or existing) and says whether a password is needed.
+func (s *Server) testHost(w http.ResponseWriter, r *http.Request) {
+	var req hostReq
 	if err := decode(r, &req); err != nil {
 		fail(w, 400, err)
 		return
 	}
-	req.SSH = strings.TrimSpace(req.SSH)
-	if req.SSH == "" || strings.HasPrefix(req.SSH, "-") || strings.ContainsAny(req.SSH, " \t'\"") {
-		fail(w, 400, errors.New("enter an ssh destination like devbox or user@host"))
+	h, ok := s.host(req.ID)
+	if !ok {
+		req.SSH = strings.TrimSpace(req.SSH)
+		if !validDest(req.SSH) {
+			fail(w, 400, errors.New("enter an ssh destination like devbox or user@host"))
+			return
+		}
+		h = hosts.Host{ID: hostID(req.SSH), Name: req.SSH, SSH: req.SSH}
+	}
+	if req.Password != "" {
+		h.Password = req.Password
+		h.Key = false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if !ok {
+		hosts.Disconnect(h) // a leftover shared connection would hide that the login fails
+	}
+	okk, needs, msg := hosts.Check(ctx, h)
+	writeJSON(w, map[string]any{"ok": okk, "needsLogin": needs, "error": msg})
+}
+
+// addHost adds a new host, or logs in to an existing one, after checking the connection works.
+func (s *Server) addHost(w http.ResponseWriter, r *http.Request) {
+	var req hostReq
+	if err := decode(r, &req); err != nil {
+		fail(w, 400, err)
 		return
 	}
-	if req.Name == "" {
-		req.Name = req.SSH
-		if i := strings.Index(req.Name, "@"); i >= 0 {
-			req.Name = req.Name[i+1:]
+	h, exists := s.host(req.ID)
+	if !exists {
+		req.SSH = strings.TrimSpace(req.SSH)
+		if !validDest(req.SSH) {
+			fail(w, 400, errors.New("enter an ssh destination like devbox or user@host"))
+			return
+		}
+		name := req.Name
+		if name == "" {
+			name = req.SSH
+			if i := strings.Index(name, "@"); i >= 0 {
+				name = name[i+1:]
+			}
+		}
+		h = hosts.Host{ID: hostID(req.SSH), Name: name, SSH: req.SSH}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	saved := h
+	saved.Password = ""
+	if req.Password != "" {
+		h.Password, h.Key = req.Password, false
+		switch req.Mode {
+		case "key":
+			if err := hosts.InstallKey(ctx, h); err != nil {
+				fail(w, 400, err)
+				return
+			}
+			saved.Key = true
+			h = saved
+		case "remember":
+			saved.Key, saved.Password = false, req.Password
+		default: // "session"
+			saved.Key = false
+			s.pwMu.Lock()
+			s.passwords[h.ID] = req.Password
+			s.pwMu.Unlock()
 		}
 	}
-	id := strings.ToLower(strings.NewReplacer("@", "-", ":", "-", ".", "-").Replace(req.SSH))
+	hosts.Disconnect(h) // a shared connection may still use the old login
+	if okk, _, msg := hosts.Check(ctx, h); !okk {
+		fail(w, 400, errors.New(msg))
+		return
+	}
 	err := s.cfg.Update(func(c *config.Config) {
-		for _, h := range c.Hosts {
-			if h.ID == id {
+		for i := range c.Hosts {
+			if c.Hosts[i].ID == saved.ID {
+				c.Hosts[i] = saved
 				return
 			}
 		}
-		c.Hosts = append(c.Hosts, hosts.Host{ID: id, Name: req.Name, SSH: req.SSH})
+		c.Hosts = append(c.Hosts, saved)
 	})
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
 	s.poke()
-	writeJSON(w, map[string]string{"id": id})
+	writeJSON(w, map[string]string{"id": saved.ID})
 }
 
 func (s *Server) delHost(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
+	if h, ok := s.host(id); ok {
+		hosts.Disconnect(h)
+	}
+	s.pwMu.Lock()
+	delete(s.passwords, id)
+	s.pwMu.Unlock()
 	_ = s.cfg.Update(func(c *config.Config) {
 		out := c.Hosts[:0]
 		for _, h := range c.Hosts {

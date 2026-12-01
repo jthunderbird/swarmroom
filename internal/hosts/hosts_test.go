@@ -25,3 +25,22 @@ func TestRemoteTermCommand(t *testing.T) {
 		t.Fatalf("%s %s", name, joined)
 	}
 }
+
+func TestLoginArgs(t *testing.T) {
+	key := Host{ID: "k", SSH: "jt@box", Key: true}
+	if a := strings.Join(key.sshArgs(false, true), " "); !strings.Contains(a, "-i "+KeyPath()) || !strings.Contains(a, "BatchMode=yes") {
+		t.Fatalf("key args: %s", a)
+	}
+	pw := Host{ID: "p", SSH: "jt@box", Password: "s3cret"}
+	a := strings.Join(pw.sshArgs(false, true), " ")
+	if strings.Contains(a, "BatchMode=yes") || strings.Contains(a, "s3cret") {
+		t.Fatalf("password args must not batch or carry the password: %s", a)
+	}
+	env := strings.Join(pw.Env(), "\n")
+	if !strings.Contains(env, "SSH_ASKPASS_REQUIRE=force") || !strings.Contains(env, PasswordEnv+"=s3cret") {
+		t.Fatalf("env: %s", env)
+	}
+	if (Host{SSH: "jt@box"}).Env() != nil || pw.Auth() != "password" || key.Auth() != "key" {
+		t.Fatal("auth")
+	}
+}

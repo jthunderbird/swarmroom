@@ -133,3 +133,28 @@ func parseTitleLines(b []byte) map[string]string {
 	}
 	return out
 }
+
+// localMtimes returns when each session's transcript was last written (ms).
+func localMtimes(agents []byte) map[string]int64 {
+	var rows []agentRow
+	_ = json.Unmarshal(bytes.TrimSpace(agents), &rows)
+	home, _ := os.UserHomeDir()
+	out := map[string]int64{}
+	titleMu.Lock()
+	defer titleMu.Unlock()
+	for _, r := range rows {
+		p := pathCache[r.SessionID]
+		if p == "" {
+			m, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", r.SessionID+".jsonl"))
+			if len(m) == 0 {
+				continue
+			}
+			p = m[0]
+			pathCache[r.SessionID] = p
+		}
+		if st, err := os.Stat(p); err == nil {
+			out[r.SessionID] = st.ModTime().UnixMilli()
+		}
+	}
+	return out
+}

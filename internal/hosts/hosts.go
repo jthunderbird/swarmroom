@@ -22,6 +22,22 @@ type Host struct {
 	Name string `json:"name"`
 	// SSH is the ssh destination (a Host alias from ~/.ssh/config or user@host[:port]); empty for local.
 	SSH string `json:"ssh,omitempty"`
+	// Key: log in with swarmroom's own key (installed on the host with the password once).
+	Key bool `json:"key,omitempty"`
+	// Password for hosts without key login. Saved only when the user asked to remember it;
+	// otherwise swarmroom holds it in memory until it restarts.
+	Password string `json:"password,omitempty"`
+}
+
+// Auth describes how to log in to a host, for the UI (never the password itself).
+func (h Host) Auth() string {
+	switch {
+	case h.Key:
+		return "key"
+	case h.Password != "":
+		return "password"
+	}
+	return "default"
 }
 
 // Local reports whether h is this computer.
@@ -42,8 +58,15 @@ func controlDir() string {
 
 // sshArgs are the options used for every ssh call.
 func (h Host) sshArgs(tty, batch bool) []string {
-	a := []string{"-o", "ServerAliveInterval=15", "-o", "ConnectTimeout=8"}
-	if batch {
+	// accept-new: trust a host's key the first time (like answering "yes" once), refuse if it changes.
+	a := []string{"-o", "ServerAliveInterval=15", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new"}
+	if h.Key {
+		a = append(a, "-i", KeyPath())
+	}
+	if h.Password != "" {
+		// the password comes from swarmroom itself acting as SSH_ASKPASS (see Env)
+		a = append(a, "-o", "NumberOfPasswordPrompts=1")
+	} else if batch {
 		a = append(a, "-o", "BatchMode=yes")
 	}
 	if runtime.GOOS != "windows" { // Windows OpenSSH has no ControlMaster support
@@ -67,12 +90,49 @@ func (h Host) sshArgs(tty, batch bool) []string {
 // Script runs a POSIX shell script on a remote host (no terminal). Used for probes and actions.
 func (h Host) Script(ctx context.Context, script string) *exec.Cmd {
 	args := append(h.sshArgs(false, true), "sh -c "+Quote(remotePath+script))
-	return exec.CommandContext(ctx, "ssh", args...)
+	c := exec.CommandContext(ctx, "ssh", args...)
+	if env := h.Env(); env != nil {
+		c.Env = append(os.Environ(), env...)
+	}
+	return c
+}
+
+// Env is the extra environment for an ssh command to h: with a password, ssh asks swarmroom's
+// own binary for it (SSH_ASKPASS) instead of a terminal.
+func (h Host) Env() []string {
+	if h.Local() || h.Password == "" {
+		return nil
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	env := []string{"SSH_ASKPASS=" + self, "SSH_ASKPASS_REQUIRE=force", AskpassEnv + "=1", PasswordEnv + "=" + h.Password}
+	if os.Getenv("DISPLAY") == "" {
+		env = append(env, "DISPLAY=swarmroom") // older OpenSSH only uses SSH_ASKPASS when DISPLAY is set
+	}
+	return env
+}
+
+// AskpassEnv and PasswordEnv mark swarmroom being run by ssh as its password helper.
+const (
+	AskpassEnv  = "SWARMROOM_ASKPASS"
+	PasswordEnv = "SWARMROOM_SSH_PASSWORD"
+)
+
+// KeyPath is swarmroom's own SSH private key (created by EnsureKey).
+func KeyPath() string {
+	d, err := os.UserConfigDir()
+	if err != nil {
+		d = "."
+	}
+	return filepath.Join(d, "swarmroom", "ssh", "id_ed25519")
 }
 
 // TermCommand returns the program and arguments for an interactive terminal on h.
 // kind is "shell" (a login shell in cwd) or "attach" (claude attach <session>).
 func (h Host) TermCommand(kind, cwd, session string) (name string, args []string, dir string) {
+	// (use h.Env() for the environment of remote terminals)
 	if h.Local() {
 		if kind == "attach" {
 			return ClaudeBin(), []string{"attach", session}, cwd

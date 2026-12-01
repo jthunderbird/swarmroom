@@ -40,8 +40,11 @@ type Session struct {
 	WaitingFor string `json:"waitingFor,omitempty"`
 	PID        int    `json:"pid"`
 	StartedAt  int64  `json:"startedAt"`
-	RC         bool   `json:"rc"`      // Remote Control connected
-	Running    bool   `json:"running"` // listed as active
+	// Activity is when the session last did something (ms): its transcript was written or its
+	// status changed. The sidebar sorts by it.
+	Activity int64 `json:"activity"`
+	RC       bool  `json:"rc"`      // Remote Control connected
+	Running  bool  `json:"running"` // listed as active
 	// UI is the single status the sidebar shows:
 	// working | waiting | idle | stale | failed | loggedout | offline
 	UI string `json:"ui"`
@@ -81,6 +84,8 @@ type sessionFile struct {
 	SessionID       string `json:"sessionId"`
 	BridgeSessionID string `json:"bridgeSessionId"`
 	Status          string `json:"status"`
+	UpdatedAt       int64  `json:"updatedAt"`
+	StatusUpdatedAt int64  `json:"statusUpdatedAt"`
 }
 
 const probeScript = `command -v claude >/dev/null 2>&1 || { echo "@@NOCLAUDE@@"; exit 0; }
@@ -88,6 +93,12 @@ echo "@@ACTIVE@@"; claude agents --json 2>/dev/null
 all=$(claude agents --json --all 2>/dev/null)
 echo "@@AGENTS@@"; printf '%s\n' "$all"
 echo "@@FILES@@"; for f in "$HOME"/.claude/sessions/*.json; do [ -f "$f" ] && cat "$f" && echo; done
+echo "@@MTIMES@@"
+for sid in $(printf '%s' "$all" | grep -o '"sessionId": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | sort -u); do
+  for f in "$HOME"/.claude/projects/*/"$sid".jsonl; do
+    [ -f "$f" ] && printf '%s %s\n' "$sid" "$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")"
+  done
+done
 echo "@@AUTH@@"; claude auth status 2>/dev/null
 echo "@@VER@@"; claude --version 2>/dev/null
 if [ -n "${SR_TITLES:-}" ]; then
@@ -108,6 +119,7 @@ func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]stri
 	start := time.Now()
 	snap := Snapshot{At: start, Titles: known}
 	var active, agents, files, auth, ver []byte
+	mtimes := map[string]int64{}
 	if h.Local() {
 		bin := hosts.ClaudeBin()
 		out, err := run(ctx, exec.CommandContext(ctx, bin, "agents", "--json", "--all"))
@@ -120,6 +132,7 @@ func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]stri
 		agents = out
 		active, _ = run(ctx, exec.CommandContext(ctx, bin, "agents", "--json"))
 		files = readSessionFiles()
+		mtimes = localMtimes(agents)
 		auth, _ = run(ctx, exec.CommandContext(ctx, bin, "auth", "status"))
 		ver, _ = run(ctx, exec.CommandContext(ctx, bin, "--version"))
 		if titles {
@@ -143,6 +156,13 @@ func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]stri
 			return snap
 		}
 		active, agents, files, auth, ver = section(out, "ACTIVE"), section(out, "AGENTS"), section(out, "FILES"), section(out, "AUTH"), section(out, "VER")
+		for _, line := range strings.Split(string(section(out, "MTIMES")), "\n") {
+			var sid string
+			var sec int64
+			if _, err := fmt.Sscanf(line, "%s %d", &sid, &sec); err == nil {
+				mtimes[sid] = sec * 1000
+			}
+		}
 		if titles {
 			known = parseTitleLines(section(out, "TITLES"))
 		}
@@ -153,6 +173,12 @@ func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]stri
 	snap.LoggedIn = parseLoggedIn(auth)
 	snap.Version = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(string(ver)), "(Claude Code)"))
 	snap.Sessions = Merge(h.ID, active, agents, files, snap.LoggedIn)
+	for i := range snap.Sessions {
+		if t := mtimes[snap.Sessions[i].SessionID]; t > snap.Sessions[i].Activity {
+			snap.Sessions[i].Activity = t
+		}
+	}
+	SortSessions(snap.Sessions)
 	for i := range snap.Sessions {
 		if t := known[snap.Sessions[i].SessionID]; t != "" {
 			snap.Sessions[i].Name = t
@@ -242,6 +268,7 @@ func Merge(host string, active, agents []byte, files []byte, loggedIn bool) []Se
 	}
 	bridge := map[string]bool{}
 	fileStatus := map[string]string{}
+	fileActivity := map[string]int64{}
 	dec := json.NewDecoder(bytes.NewReader(files))
 	for {
 		var f sessionFile
@@ -263,6 +290,7 @@ func Merge(host string, active, agents []byte, files []byte, loggedIn bool) []Se
 		if f.Status != "" {
 			fileStatus[f.SessionID] = f.Status
 		}
+		fileActivity[f.SessionID] = max(f.StatusUpdatedAt, f.UpdatedAt)
 	}
 	out := make([]Session, 0, len(rows))
 	for _, r := range rows {
@@ -287,15 +315,21 @@ func Merge(host string, active, agents []byte, files []byte, loggedIn bool) []Se
 			s.Status, s.WaitingFor = "idle", "shell"
 		}
 		s.UI = uiState(s, loggedIn)
+		s.Activity = max(fileActivity[s.SessionID], s.StartedAt)
 		out = append(out, s)
 	}
+	SortSessions(out)
+	return out
+}
+
+// SortSessions puts running sessions first, then the most recently active.
+func SortSessions(out []Session) {
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Running != out[j].Running {
 			return out[i].Running
 		}
-		return out[i].StartedAt > out[j].StartedAt
+		return out[i].Activity > out[j].Activity
 	})
-	return out
 }
 
 func uiState(s Session, loggedIn bool) string {

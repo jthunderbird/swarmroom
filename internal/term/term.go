@@ -60,7 +60,7 @@ func newID() string {
 }
 
 // Start launches name/args in a new pseudo-terminal.
-func (m *Manager) Start(info Info, name string, args []string, dir string, cols, rows int) (*Term, error) {
+func (m *Manager) Start(info Info, name string, args []string, dir string, env []string, cols, rows int) (*Term, error) {
 	p, err := pty.New()
 	if err != nil {
 		return nil, err
@@ -71,7 +71,7 @@ func (m *Manager) Start(info Info, name string, args []string, dir string, cols,
 	_ = p.Resize(cols, rows)
 	c := p.Command(name, args...)
 	c.Dir = dir
-	c.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
+	c.Env = append(append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor"), env...)
 	if err := c.Start(); err != nil {
 		p.Close()
 		return nil, err

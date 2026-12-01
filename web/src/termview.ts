@@ -17,6 +17,19 @@ const lightTheme = {
   brightBlack: '#5d6576', brightRed: '#ef4444', brightGreen: '#10b981', brightYellow: '#c98a04', brightBlue: '#3b82f6', brightMagenta: '#a855f7', brightCyan: '#06b6d4', brightWhite: '#ffffff',
 };
 
+/** Copy text, falling back to execCommand where the clipboard API is unavailable (plain http). */
+function copyText(t: string) {
+  if (navigator.clipboard && window.isSecureContext) { void navigator.clipboard.writeText(t).catch(() => fallbackCopy(t)); return; }
+  fallbackCopy(t);
+}
+function fallbackCopy(t: string) {
+  const ta = document.createElement('textarea');
+  ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.append(ta); ta.select();
+  try { document.execCommand('copy'); } catch { /* nothing more to try */ }
+  ta.replaceWith();
+}
+
 /** Keys the app handles itself even while a terminal has focus. */
 export let appKeys: (e: KeyboardEvent) => boolean = () => false;
 export function setAppKeys(f: (e: KeyboardEvent) => boolean) { appKeys = f; }
@@ -47,7 +60,24 @@ export class TermView {
     });
     this.term.loadAddon(this.fit);
     this.term.loadAddon(new WebLinksAddon());
-    this.term.attachCustomKeyEventHandler(e => !appKeys(e));
+    this.term.attachCustomKeyEventHandler(e => {
+      if (appKeys(e)) return false;
+      if (e.type !== 'keydown') return true;
+      const k = e.key.toLowerCase();
+      // Ctrl+V / Ctrl+Shift+V paste like any browser text box: let the browser fire its paste
+      // event, which xterm turns into input (bracketed paste). Works over plain http, where the
+      // clipboard API is not available.
+      if ((e.ctrlKey || e.metaKey) && k === 'v') return false;
+      // Ctrl+C copies when text is selected; otherwise it is the usual interrupt.
+      if ((e.ctrlKey || e.metaKey) && k === 'c' && this.term.hasSelection()) {
+        copyText(this.term.getSelection());
+        this.term.clearSelection();
+        e.preventDefault();
+        return false;
+      }
+      if (e.ctrlKey && e.shiftKey && k === 'c') { if (this.term.hasSelection()) copyText(this.term.getSelection()); e.preventDefault(); return false; }
+      return true;
+    });
     this.term.onData(d => this.send(new TextEncoder().encode(d)));
     this.term.onBinary(d => this.send(Uint8Array.from(d, c => c.charCodeAt(0))));
     // xterm must be opened on an element that is in the page and has a size; opened while

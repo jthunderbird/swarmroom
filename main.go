@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -35,6 +36,11 @@ type app struct {
 }
 
 func main() {
+	// ssh runs swarmroom as its password helper (SSH_ASKPASS) for hosts that log in with one.
+	if os.Getenv(hosts.AskpassEnv) == "1" {
+		askpass()
+		return
+	}
 	listen := flag.String("listen", "0.0.0.0:7878", "address to serve the UI on; if the port is taken the next free one is used")
 	open := flag.Bool("open", true, "open the UI in an app window (Edge/Chrome) or the default browser")
 	noHive := flag.Bool("no-hivewire", false, "do not run the built-in hivewire")
@@ -127,6 +133,18 @@ func listenFrom(addr string) (net.Listener, error) {
 		}
 	}
 	return nil, fmt.Errorf("cannot listen on %s or the next 19 ports: %w", addr, first)
+}
+
+// askpass answers ssh's password prompt (the prompt text is the first argument) and nothing else.
+func askpass() {
+	prompt := ""
+	if len(os.Args) > 1 {
+		prompt = strings.ToLower(os.Args[1])
+	}
+	if !strings.Contains(prompt, "password") {
+		os.Exit(1)
+	}
+	fmt.Println(os.Getenv(hosts.PasswordEnv))
 }
 
 // forgetParentSession drops the variables Claude Code sets for the programs one session runs.

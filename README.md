@@ -6,16 +6,17 @@ swarmroom doesn't replace Claude Code. It drives the `claude` CLI you already us
 
 ## What it does
 
-- **Every session, however it started.** The sidebar lists sessions by host under the names you know from `/resume`, such as "OBD2 support feasibility assessment". Each one has a status (working, needs you, idle, stale, logged out, host offline) and a **Remote Control** pill that shows whether it's reachable from claude.ai and the Claude app.
+- **Every session, however it started.** The sidebar lists sessions by host, most recently active first, under the names you know from `/resume`, such as "OBD2 support feasibility assessment". Each one has a status (working, needs you, idle, stale, logged out, host offline) and a **Remote Control** pill that shows whether it's reachable from claude.ai and the Claude app.
 - **Open any session in a pane.** Background sessions attach directly (`claude attach` in a real terminal). A session started in some other terminal is moved into swarmroom when you open it. swarmroom closes it there and resumes it in the background, with the same conversation, name and Remote Control. If it's in the middle of a turn, swarmroom waits for the turn to finish first.
 - **A workspace per session.** Clicking a session shows its own workspace: the session plus whatever you split in beside it (terminals, hivewire, promptpad, even other sessions). Click another session and back, and the first one is exactly as you left it. Workspaces are kept by swarmroom, so they survive restarts and look the same from every device.
 - **Real split panes**, like VS Code. Split any pane right or down, split those panes again, drag the dividers, and maximize one pane.
 - **Progress, not blank panes.** Starting, taking over or attaching a session shows what it's doing and how long it has taken.
 - **Terminals** on any host, opened beside a session in the session's own folder.
 - **New sessions.** Pick a host, folder, model, permission mode and first prompt. Remote Control is **on by default** (you can change that in Settings), and each session can opt out.
-- **Promptpad, built in.** It's at the top left (Alt+P). Open it full screen, or as a pane next to your sessions. It follows swarmroom's light or dark theme. Its workspace is a real file that swarmroom keeps, along with its settings and GitHub sign-in, so it's loaded and ready on every device.
+- **Promptpad, built in.** It's at the top left (Alt+P). Open it full screen, or as a pane next to your sessions. It follows swarmroom's light or dark theme. Its workspace is a real file that swarmroom keeps, along with its settings and GitHub sign-in, so it's loaded and ready on every device. GitHub sign-in goes through swarmroom, because GitHub refuses that request from a browser.
+- **Copy and paste in terminals:** Ctrl+V pastes. Ctrl+C copies when text is selected, and otherwise interrupts as usual.
 - **Hivewire, built in.** It runs as soon as swarmroom starts and sits right under Promptpad (Alt+H). Open it full screen, or as a pane that shows only the subagents of the session you're in.
-- **Remote hosts over SSH** use your normal OpenSSH setup (`~/.ssh/config`, keys, agent), the same as VS Code Remote-SSH. Nothing is installed on the remote host. It only needs `claude` on its PATH.
+- **Remote hosts over SSH** use your normal OpenSSH setup (`~/.ssh/config`, keys, agent), the same as VS Code Remote-SSH. Nothing is installed on the remote host. It only needs `claude` on its PATH. If the host wants a password, swarmroom asks for it once. Then it can install its own key on the host (recommended, and the password is not kept), remember the password, or use it only until swarmroom restarts.
 - **Phone friendly.** Below 768 px the sidebar becomes a drawer, and splits still work.
 
 ## Run it
@@ -44,7 +45,8 @@ swarmroom stores nothing about the sessions themselves: Claude Code owns them, a
 
 | File | What |
 | --- | --- |
-| `config.json` | SSH hosts and the Remote Control default |
+| `config.json` | SSH hosts and the Remote Control default (and a host's password only if you chose to remember it) |
+| `ssh/id_ed25519` | swarmroom's own SSH key, created when you first choose to install it on a host |
 | `ui.json` | Each session's workspace: its splits and panes. Terminals in a workspace reopen in the same folder after a restart |
 | `promptpad/files/` | promptpad's workspace files (`workspace.ppad` and any you open or save) |
 | `promptpad/kv.json` | promptpad's settings, GitHub sign-in and sync state |

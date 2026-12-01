@@ -3,11 +3,11 @@
 export interface Session {
   host: string; id: string; sessionId: string; name: string; cwd: string;
   kind: 'background' | 'interactive' | string; status: string; state: string; waitingFor?: string;
-  pid: number; startedAt: number; rc: boolean; running: boolean;
+  pid: number; startedAt: number; activity: number; rc: boolean; running: boolean;
   ui: 'working' | 'waiting' | 'idle' | 'stale' | 'failed' | 'loggedout' | 'offline';
 }
 export interface HostState {
-  id: string; name: string; ssh?: string; local: boolean; polled: boolean;
+  id: string; name: string; ssh?: string; local: boolean; polled: boolean; auth: string; needsLogin: boolean;
   reachable: boolean; error?: string; noClaude?: boolean; loggedIn: boolean; version?: string; latencyMs: number;
   sessions: Session[];
 }
@@ -40,7 +40,8 @@ export const api = {
     call<TermInfo>('POST', '/api/terms', b),
   killTerm: (id: string) => call('DELETE', '/api/terms?id=' + encodeURIComponent(id)),
   sshConfig: () => call<string[]>('GET', '/api/hosts/ssh-config'),
-  addHost: (ssh: string, name = '') => call<{ id: string }>('POST', '/api/hosts', { ssh, name }),
+  testHost: (b: { ssh?: string; id?: string; password?: string }) => call<{ ok: boolean; needsLogin: boolean; error?: string }>('POST', '/api/hosts/test', b),
+  addHost: (b: { ssh?: string; id?: string; name?: string; password?: string; mode?: string }) => call<{ id: string }>('POST', '/api/hosts', b),
   delHost: (id: string) => call('DELETE', '/api/hosts?id=' + encodeURIComponent(id)),
   settings: (b: { remoteControlDefault?: boolean }) => call('PUT', '/api/settings', b),
 };

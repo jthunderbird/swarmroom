@@ -187,7 +187,7 @@ function sessionItem(s: Session) {
     <span class="sdot st ${s.ui}"></span>
     <div class="body">
       <div class="name"><span>${esc(s.name)}</span></div>
-      <div class="line2"><div class="meta">${ic('folder')}${esc(base(s.cwd))}<span>·</span>${ago(s.startedAt)}</div>${rcPill(s)}</div>
+      <div class="line2"><div class="meta">${ic('folder')}${esc(base(s.cwd))}<span>·</span><span title="last activity">${ago(s.activity || s.startedAt)}</span></div>${rcPill(s)}</div>
     </div>
     <div class="right">${badge}
       <span class="hov"><button class="iconbtn" style="width:22px;height:22px" data-act="side" data-host="${esc(s.host)}" data-id="${esc(s.id)}" title="Open to the side">${ic('right', 'sm')}</button>
@@ -208,9 +208,11 @@ function termItem(t: TermInfo) {
 function hostHead(h: HostState) {
   const ok = h.reachable, lat = !h.polled ? '…' : !ok ? 'offline' : h.local ? '' : h.latencyMs + ' ms';
   const warn = h.noClaude ? 'claude not found' : ok && !h.loggedIn ? 'logged out' : '';
+  const login = h.needsLogin ? `<button class="badge loggedout" data-act="hostlogin" data-id="${esc(h.id)}" title="${esc(h.error || '')}">${ic('login', 'xs')} log in</button>` : '';
   return `<div class="hosthead" data-act="togglehost" data-id="${esc(h.id)}" title="${esc(h.error || h.ssh || 'this computer')}">${ic('chev', 'xs chev')}${ic(h.local ? 'laptop' : 'server', 'sm')}
     <span class="nm">${esc(h.name)}</span><span class="hdot ${ok || !h.polled ? '' : 'down'}"></span>
     ${warn ? `<span class="badge loggedout" style="margin-left:4px">${warn}</span>` : ''}
+    ${login}
     <span class="lat ${ok || !h.polled ? '' : 'bad'}">${lat}</span>
     <button class="iconbtn add" data-act="newsession" data-host="${esc(h.id)}" title="New session on ${esc(h.name)}">${ic('plus', 'xs')}</button>
     <button class="iconbtn add" data-act="hmenu" data-id="${esc(h.id)}" title="Host actions">${ic('more', 'xs')}</button></div>`;
@@ -737,23 +739,81 @@ function newSession(prompt = '', hostId?: string) {
 }
 async function addHost() {
   const known = new Set((S?.hosts ?? []).map(h => h.ssh));
-  openVeil(`<div class="modal"><header><h2>Add SSH host</h2><p>Uses your OpenSSH config and keys, like VS Code Remote-SSH. Nothing is installed on the host; it needs Claude Code (and hivewire, later) on its PATH.</p></header>
+  openVeil(`<div class="modal"><header><h2>Add SSH host</h2><p>Uses your OpenSSH config and keys, like VS Code Remote-SSH. Nothing is installed on the host; it needs Claude Code on its PATH.</p></header>
     <div class="mb"><div class="field"><label>From ~/.ssh/config</label><div class="sshlist" id="sshl"><label><span class="spinner"></span> Reading…</label></div></div>
     <div class="field"><label>Or connect to</label><input class="input" id="hDest" placeholder="user@host or user@host:port"></div>
+    <div id="hLogin"></div>
     <div class="err" id="hErr"></div></div>
-    <footer><span class="sp">Key-based login works best; swarmroom polls with ssh BatchMode.</span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="hgo">${ic('plug', 'sm')} Add host</button></footer></div>`);
+    <footer><span class="sp" id="hNote"></span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="hgo">${ic('plug', 'sm')} Connect</button></footer></div>`);
   ($('#veil [data-close]') as HTMLElement).onclick = closeVeil;
   try {
     const list = await api.sshConfig();
-    $('#sshl')!.innerHTML = list.length ? list.map(n => `<label><input type="radio" name="hh" value="${esc(n)}" ${known.has(n) ? 'disabled' : ''}>${ic('server', 'sm')}<b>${esc(n)}</b><small>${known.has(n) ? 'added' : ''}</small></label>`).join('') : '<label>No hosts in ~/.ssh/config</label>';
+    $('#sshl')!.innerHTML = list.length ? list.map(n => `<label><input type="radio" name="hh" value="${esc(n)}" ${known.has(n) ? 'disabled' : ''}>${ic('server', 'sm')}<b>${esc(n)}</b><small>${known.has(n) ? 'added' : ''}</small></label>`).join('') : '<label>No hosts in ~/.ssh/config on the swarmroom machine</label>';
   } catch { $('#sshl')!.innerHTML = '<label>Could not read ~/.ssh/config</label>'; }
+  let needPw = false;
   $('#hgo')!.onclick = async () => {
     const pick = ($('#veil input[name=hh]:checked') as HTMLInputElement | null)?.value;
     const dest = ($('#hDest') as HTMLInputElement).value.trim() || pick;
     if (!dest) { $('#hErr')!.textContent = 'Pick a host or type one.'; return; }
-    try { await api.addHost(dest); closeVeil(); toast(`Added ${esc(dest)} · checking it now`); poll(); }
-    catch (e) { $('#hErr')!.textContent = (e as Error).message; }
+    await connectHost({ ssh: dest }, needPw, v => { needPw = v; });
   };
+}
+
+/** The password part of the add-host and log-in dialogs. */
+function loginFields() {
+  return `<div class="field"><label>Password</label><input class="input" id="hPw" type="password" autocomplete="current-password"></div>
+    <div class="field"><label>Next time</label><div class="sshlist">
+      <label><input type="radio" name="hMode" value="key" checked><b>Install a swarmroom key</b><small>recommended: password used once, then key login</small></label>
+      <label><input type="radio" name="hMode" value="remember"><b>Remember the password</b><small>saved in swarmroom's settings file</small></label>
+      <label><input type="radio" name="hMode" value="session"><b>Just this time</b><small>until swarmroom restarts</small></label>
+    </div></div>`;
+}
+
+/** Test, then add (or log in to) a host; shows the password fields when the host asks for one. */
+async function connectHost(target: { ssh?: string; id?: string }, needPw: boolean, setNeed: (v: boolean) => void) {
+  const btn = $<HTMLButtonElement>('#hgo')!;
+  const err = $('#hErr')!;
+  err.textContent = '';
+  btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Connecting…';
+  try {
+    if (!needPw) {
+      const t = await api.testHost(target);
+      if (!t.ok && t.needsLogin) {
+        setNeed(true);
+        $('#hLogin')!.innerHTML = loginFields();
+        $('#hNote')!.textContent = 'The host asked for a password.';
+        setTimeout(() => ($('#hPw') as HTMLInputElement)?.focus(), 30);
+        return;
+      }
+      if (!t.ok) { err.textContent = t.error || 'Could not connect'; return; }
+      await api.addHost({ ...target });
+    } else {
+      const password = ($('#hPw') as HTMLInputElement).value;
+      const mode = ($('#veil input[name=hMode]:checked') as HTMLInputElement).value;
+      if (!password) { err.textContent = 'Enter the password.'; return; }
+      btn.innerHTML = `<span class="spinner"></span> ${mode === 'key' ? 'Installing key…' : 'Logging in…'}`;
+      await api.addHost({ ...target, password, mode });
+    }
+    closeVeil();
+    toast(target.id ? 'Logged in' : `Added ${esc(target.ssh)} · checking it now`);
+    poll();
+  } catch (e) {
+    err.textContent = (e as Error).message;
+  } finally {
+    if (btn.isConnected) { btn.disabled = false; btn.innerHTML = `${ic('plug', 'sm')} ${needPw || $('#hPw') ? 'Log in' : 'Connect'}`; }
+  }
+}
+
+/** Log in to a host that refused swarmroom (no key login set up). */
+function loginHost(id: string) {
+  const h = hostOf(id);
+  if (!h) return;
+  openVeil(`<div class="modal"><header><h2>Log in to ${esc(h.name)}</h2><p><code>${esc(h.ssh)}</code> refused key login: ${esc(h.error || '')}</p></header>
+    <div class="mb"><div id="hLogin">${loginFields()}</div><div class="err" id="hErr"></div></div>
+    <footer><span class="sp" id="hNote"></span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="hgo">${ic('login', 'sm')} Log in</button></footer></div>`);
+  ($('#veil [data-close]') as HTMLElement).onclick = closeVeil;
+  setTimeout(() => ($('#hPw') as HTMLInputElement)?.focus(), 30);
+  $('#hgo')!.onclick = () => connectHost({ id }, true, () => {});
 }
 function settings() {
   const rc = S?.settings.remoteControlDefault ?? true;
@@ -837,7 +897,7 @@ document.addEventListener('click', async e => {
     case 'sideterm': showIn({ k: 'term', id }, 'right'); break;
     case 'killterm': await api.killTerm(id).catch(() => {}); poll(); break;
     case 'togglehost': {
-      if (target.closest('[data-act="newsession"],[data-act="hmenu"]')) return;
+      if (target.closest('[data-act="newsession"],[data-act="hmenu"],[data-act="hostlogin"]')) return;
       if (closedHosts.has(id)) closedHosts.delete(id); else closedHosts.add(id);
       ls.set('swarmroom.closedHosts', JSON.stringify([...closedHosts])); renderSide(); break;
     }
@@ -847,6 +907,7 @@ document.addEventListener('click', async e => {
     case 'loginterm': { const tt = await openShell(host); if (tt) { splitLeaf(focus, 'col', { k: 'term', id: tt.id }); toast('Run: claude auth login'); } break; }
     case 'hivefor': splitLeaf(focus, 'row', { k: 'hive', host, id }); break;
     case 'addhost': addHost(); break;
+    case 'hostlogin': e.stopPropagation(); loginHost(id); break;
     case 'settings': settings(); break;
     case 'palette': palette(); break;
     case 'theme': toggleTheme(); break;

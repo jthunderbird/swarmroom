@@ -99,3 +99,16 @@ func TestShellIsNotBusy(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// Running sessions first, then the most recently active, not the most recently started.
+func TestSortByActivity(t *testing.T) {
+	s := []Session{
+		{ID: "old-but-busy", Running: true, StartedAt: 1, Activity: 900},
+		{ID: "new-but-quiet", Running: true, StartedAt: 800, Activity: 800},
+		{ID: "stopped", Running: false, Activity: 999},
+	}
+	SortSessions(s)
+	if s[0].ID != "old-but-busy" || s[1].ID != "new-but-quiet" || s[2].ID != "stopped" {
+		t.Fatalf("%v", s)
+	}
+}

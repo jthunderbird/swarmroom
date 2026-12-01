@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,6 +67,8 @@ func (p *Pad) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.sig(w, r)
 	case "/api/kv":
 		p.kv(w, r)
+	case "/api/ghpost":
+		ghPost(w, r)
 	default:
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -178,6 +181,41 @@ func (p *Pad) kv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ghPost makes promptpad's GitHub sign-in (OAuth device flow) requests for it: those two
+// endpoints refuse requests from browsers. Only those endpoints, over https, are allowed.
+func ghPost(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method", 405)
+		return
+	}
+	var req struct{ URL, Body string }
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	u, err := url.Parse(req.URL)
+	if err != nil || u.Scheme != "https" || (u.Path != "/login/device/code" && u.Path != "/login/oauth/access_token") || u.User != nil {
+		http.Error(w, "only GitHub's sign-in endpoints are allowed", 400)
+		return
+	}
+	out, err := http.NewRequestWithContext(r.Context(), http.MethodPost, u.String(), strings.NewReader(req.Body))
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	out.Header.Set("Content-Type", "application/json")
+	out.Header.Set("Accept", "application/json")
+	res, err := http.DefaultClient.Do(out)
+	if err != nil {
+		http.Error(w, "cannot reach GitHub: "+err.Error(), 502)
+		return
+	}
+	defer res.Body.Close()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(res.StatusCode)
+	_, _ = io.Copy(w, io.LimitReader(res.Body, 1<<20))
 }
 
 func writeAtomic(path string, b []byte) error {
