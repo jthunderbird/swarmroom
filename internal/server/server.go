@@ -39,6 +39,7 @@ type Server struct {
 	terms *term.Manager
 	hive  *hive.Hive
 	pad   *pad.Pad
+	ag    agentConns
 
 	mu        sync.Mutex
 	snaps     map[string]claude.Snapshot
@@ -97,7 +98,7 @@ func (s *Server) pollLoop() {
 				titles := h.Local() || prev == nil || time.Since(s.titlesAt[h.ID]) > 20*time.Second
 				s.mu.Unlock()
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				snap := claude.Probe(ctx, h, titles, prev)
+				snap := claude.Probe(ctx, h, titles, prev, s.agentScript(h))
 				cancel()
 				s.mu.Lock()
 				if titles && snap.Reachable {
@@ -116,6 +117,11 @@ func (s *Server) pollLoop() {
 				}
 				s.snaps[h.ID] = snap
 				s.mu.Unlock()
+				// keep every reachable host's agent connected, so terminals held there are
+				// listed (also right after swarmroom restarts) and polls go through it
+				if (snap.Reachable || h.Local()) && s.connectedAgent(h.ID) == nil && !agentsOff() {
+					_, _ = s.agentFor(h)
+				}
 				mu.Lock()
 				busy[h.ID] = false
 				mu.Unlock()
@@ -147,7 +153,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/terms", s.newTerm)
 	mux.HandleFunc("DELETE /api/terms", s.killTerm)
 	mux.HandleFunc("GET /api/ws", s.ws)
-	mux.HandleFunc("GET /api/hosts/ssh-config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, append([]string{}, hosts.SSHConfigHosts()...)) })
+	mux.HandleFunc("GET /api/hosts/ssh-config", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, append([]string{}, hosts.SSHConfigHosts()...))
+	})
 	mux.HandleFunc("POST /api/hosts", s.addHost)
 	mux.HandleFunc("POST /api/hosts/test", s.testHost)
 	mux.HandleFunc("DELETE /api/hosts", s.delHost)
@@ -213,12 +221,20 @@ type hostState struct {
 }
 
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
+	aterms, held := s.agentTerms()
 	s.mu.Lock()
 	var hs []hostState
 	for _, h := range s.allHosts() {
 		snap, ok := s.snaps[h.ID]
 		if snap.Sessions == nil {
 			snap.Sessions = []claude.Session{}
+		}
+		if m := held[h.ID]; len(m) > 0 {
+			ss := append([]claude.Session(nil), snap.Sessions...)
+			for i := range ss {
+				ss[i].Held = m[ss[i].PID]
+			}
+			snap.Sessions = ss
 		}
 		auth := h.Auth()
 		h.Password = "" // never sent to the browser
@@ -227,7 +243,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok})
 	}
 	s.mu.Unlock()
-	terms := s.terms.List()
+	terms := append(s.terms.List(), aterms...)
 	sort.Slice(terms, func(i, j int) bool { return terms[i].Started.Before(terms[j].Started) })
 	c := s.cfg.Get()
 	writeJSON(w, map[string]any{
@@ -258,6 +274,30 @@ func (s *Server) newSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		fail(w, 404, errors.New("unknown host"))
 		return
+	}
+	if !agentsOff() {
+		if _, err := s.agentFor(h); err == nil {
+			// an interactive session in the host's agent: we pick its id, so the UI can show it
+			// before claude has registered it
+			sid := newUUID()
+			args, err := req.NewSession.InteractiveArgs(sid)
+			if err != nil {
+				fail(w, 400, err)
+				return
+			}
+			bin := "claude"
+			if h.Local() {
+				bin = hosts.ClaudeBin()
+			}
+			t, err := s.startHeld(h, "claude", sid, req.Name, req.Cwd, append([]string{bin}, args...), 120, 32)
+			if err != nil {
+				fail(w, 500, err)
+				return
+			}
+			s.poke()
+			writeJSON(w, map[string]string{"id": sid, "term": t.ID})
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
@@ -334,6 +374,32 @@ func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
+	if sess.Kind != "background" && !agentsOff() {
+		if _, err := s.agentFor(h); err == nil {
+			t0 := time.Now()
+			resume := sess.SessionID
+			if !claude.HasTranscript(ctx, h, sess.SessionID) {
+				resume = ""
+			}
+			if err := claude.EndOutside(ctx, h, *sess); err != nil {
+				fail(w, 500, err)
+				return
+			}
+			bin := "claude"
+			if h.Local() {
+				bin = hosts.ClaudeBin()
+			}
+			t, err := s.startHeld(h, "claude", sess.SessionID, sess.Name, sess.Cwd, append([]string{bin}, claude.InteractiveArgs(*sess, resume)...), 120, 32)
+			if err != nil {
+				fail(w, 500, err)
+				return
+			}
+			log.Printf("takeover %s into agent: %s", sess.SessionID[:8], time.Since(t0).Round(time.Millisecond))
+			s.poke()
+			writeJSON(w, map[string]string{"id": sess.ID, "term": t.ID})
+			return
+		}
+	}
 	id, err := claude.TakeOver(ctx, h, *sess)
 	if err != nil {
 		fail(w, 500, err)
@@ -361,6 +427,14 @@ func (s *Server) newTerm(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("kind must be shell or attach"))
 		return
 	}
+	if !agentsOff() {
+		if _, err := s.agentFor(h); err == nil {
+			s.newHeldTerm(w, h, req.Kind, req.Cwd, req.Session, req.Cols, req.Rows)
+			return
+		} else {
+			log.Printf("agent on %s: %v (terminal runs in swarmroom)", h.ID, err)
+		}
+	}
 	if req.Kind == "attach" {
 		if t := s.terms.FindAttach(h.ID, req.Session); t != nil {
 			writeJSON(w, t.Info)
@@ -384,6 +458,13 @@ func (s *Server) newTerm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) killTerm(w http.ResponseWriter, r *http.Request) {
+	if host, aid, ok := splitAgentID(r.URL.Query().Get("id")); ok {
+		if c := s.connectedAgent(host); c != nil {
+			_ = c.Kill(aid, r.URL.Query().Get("force") == "1")
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+		return
+	}
 	s.terms.Kill(r.URL.Query().Get("id"))
 	writeJSON(w, map[string]bool{"ok": true})
 }
@@ -391,6 +472,10 @@ func (s *Server) killTerm(w http.ResponseWriter, r *http.Request) {
 // ws streams a terminal: binary frames carry bytes both ways, text frames carry
 // {"type":"resize","cols":N,"rows":N} from the browser.
 func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
+	if host, aid, ok := splitAgentID(r.URL.Query().Get("id")); ok {
+		s.wsHeld(w, r, host, aid)
+		return
+	}
 	t := s.terms.Get(r.URL.Query().Get("id"))
 	if t == nil {
 		http.Error(w, "no such terminal", 404)
@@ -547,6 +632,7 @@ func (s *Server) addHost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hosts.Disconnect(h) // a shared connection may still use the old login
+	s.forgetAgent(h.ID)
 	if okk, _, msg := hosts.Check(ctx, h); !okk {
 		fail(w, 400, errors.New(msg))
 		return
@@ -572,6 +658,7 @@ func (s *Server) delHost(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if h, ok := s.host(id); ok {
 		hosts.Disconnect(h)
+		s.forgetAgent(h.ID)
 	}
 	s.pwMu.Lock()
 	delete(s.passwords, id)

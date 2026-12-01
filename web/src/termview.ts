@@ -110,7 +110,8 @@ export class TermView {
     if (this.closed) return;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const base = location.pathname.replace(/[^/]*$/, '');
-    const ws = new WebSocket(`${proto}//${location.host}${base}api/ws?id=${encodeURIComponent(this.id)}`);
+    const size = this.opened ? `&cols=${this.term.cols}&rows=${this.term.rows}` : '';
+    const ws = new WebSocket(`${proto}//${location.host}${base}api/ws?id=${encodeURIComponent(this.id)}${size}`);
     ws.binaryType = 'arraybuffer';
     let first = true;
     ws.onopen = () => { this.retry = 0; if (this.opened) this.resize(); };

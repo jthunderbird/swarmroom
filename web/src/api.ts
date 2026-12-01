@@ -5,6 +5,7 @@ export interface Session {
   kind: 'background' | 'interactive' | string; status: string; state: string; waitingFor?: string;
   pid: number; startedAt: number; activity: number; rc: boolean; running: boolean;
   ui: 'working' | 'waiting' | 'idle' | 'stale' | 'failed' | 'loggedout' | 'offline';
+  held?: string; // terminal id when swarmroom's agent holds the session
 }
 export interface HostState {
   id: string; name: string; ssh?: string; local: boolean; polled: boolean; auth: string; needsLogin: boolean;
@@ -33,8 +34,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const api = {
   state: () => call<State>('GET', '/api/state'),
   newSession: (b: { host: string; cwd: string; name: string; model: string; permissionMode: string; remoteControl: boolean; prompt: string }) =>
-    call<{ id: string }>('POST', '/api/sessions', b),
-  takeOver: (host: string, sessionId: string, force = false) => call<{ id: string }>('POST', '/api/sessions/takeover', { host, sessionId, force }),
+    call<{ id: string; term?: string }>('POST', '/api/sessions', b),
+  takeOver: (host: string, sessionId: string, force = false) => call<{ id: string; term?: string }>('POST', '/api/sessions/takeover', { host, sessionId, force }),
   action: (host: string, id: string, verb: 'stop' | 'respawn' | 'rm') => call('POST', '/api/sessions/action', { host, id, verb }),
   newTerm: (b: { host: string; kind: 'shell' | 'attach'; cwd?: string; session?: string; cols?: number; rows?: number }) =>
     call<TermInfo>('POST', '/api/terms', b),

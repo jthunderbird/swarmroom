@@ -63,6 +63,15 @@ let full: 'pad' | 'hive' | null = null;
 let theme: 'dark' | 'light' = (ls.get('swarmroom.theme') as 'dark' | 'light') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 const closedHosts = new Set<string>(JSON.parse(ls.get('swarmroom.closedHosts') || '[]'));
 const pending = new Map<string, number>(); // host|id of sessions we just started -> time
+// host|sessionId -> the agent terminal a takeover or new session just put it in, so the pane
+// shows it at once instead of waiting for the next poll to report the session as held.
+const heldHint = new Map<string, { term: string; at: number }>();
+function heldTerm(host: string, id: string, s?: Session | null): string | undefined {
+  if (s?.held) return s.held;
+  const h = heldHint.get(host + '|' + (s?.sessionId ?? id));
+  if (h && Date.now() - h.at < 60000 && (!s || s.pid === 0 || !s.running || s.kind !== 'background')) return h.term;
+  return undefined;
+}
 let splitDir: 'row' | 'col' = 'row';
 
 let saveT = 0;
@@ -266,9 +275,11 @@ const frames: Record<string, HTMLIFrameElement> = {};
 function sessionMode(v: Extract<View, { k: 'session' }>): string {
   const h = hostOf(v.host);
   const s = findSession(v.host, v.id);
+  if ((!s || !s.held) && heldTerm(v.host, v.id, s)) return 'held';
   if (!s) return pending.has(v.host + '|' + v.id) && Date.now() - pending.get(v.host + '|' + v.id)! < 60000 ? 'starting' : (h?.polled ? 'gone' : 'loading');
   if (h && !h.reachable) return 'offline';
   if (s.ui === 'loggedout') return 'loggedout';
+  if (s.held) return 'held';
   if (!s.running) return 'stale';
   if (s.kind !== 'background') return 'external';
   return 'attach';
@@ -278,7 +289,7 @@ function bodyKey(v: View): string {
     case 'session': {
       const s = findSession(v.host, v.id);
       const t = s ? takeovers.get(takeKey(s.host, s.sessionId)) : undefined;
-      return `s|${v.host}|${v.id}|${sessionMode(v)}|${t ? t.state + (t.msg ?? '') : ''}`;
+      return `s|${v.host}|${v.id}|${sessionMode(v)}|${heldTerm(v.host, v.id, s) ?? ''}|${t ? t.state + (t.msg ?? '') : ''}`;
     }
     case 'term': return `t|${v.id}|${termOf(v.id) ? 'ok' : S ? 'gone' : 'loading'}`;
     case 'pad': return 'pad';
@@ -305,7 +316,7 @@ function syncPadTheme() {
 
 // ---- taking over sessions started outside swarmroom ----
 // The CLI can only attach background sessions, so an interactive one is ended in its terminal
-// and resumed in the background (same conversation, name and Remote Control). A session in the
+// and resumed in swarmroom (in its agent, or in the background where there is none; same conversation, name and Remote Control). A session in the
 // middle of a turn is taken over when the turn finishes.
 const takeovers = new Map<string, { state: 'waiting' | 'running' | 'error'; msg?: string }>();
 const wantTake = new Set<string>(); // sessions the user opened this visit (restored layouts never take over by themselves)
@@ -318,6 +329,7 @@ async function takeOver(s: Session, force = false) {
   refreshPanes();
   try {
     const r = await api.takeOver(s.host, s.sessionId, force);
+    if (r.term) heldHint.set(k, { term: r.term, at: Date.now() });
     takeovers.delete(k);
     pending.set(s.host + '|' + s.sessionId, Date.now());
     void r;
@@ -363,7 +375,15 @@ function makeBody(l: Leaf, key: string): Body {
     const h = hostOf(v.host);
     const mode = sessionMode(v);
     const hn = esc(h?.name ?? v.host);
-    if (mode === 'attach' && s) {
+    const ht = heldTerm(v.host, v.id, s);
+    if (mode === 'held' && ht) {
+      const ld = loader(el, `Opening ${esc(s?.name ?? 'the session')}…`);
+      b.tv = new TermView(ht);
+      b.tv.onFirstData = () => ld.done();
+      b.tv.onExit = () => { ld.done(); el.insertAdjacentHTML('beforeend', card('Session ended', 'Claude Code exited in this terminal. The conversation is on disk.', '')); };
+      el.prepend(b.tv.el);
+      if (focus === l.id) b.tv.focus();
+    } else if (mode === 'attach' && s) {
       const ld = loader(el, `Attaching to ${s.name}…`);
       const reattach = () => { bodies.get(l.id)?.dispose(); bodies.delete(l.id); refreshPanes(); };
       ld.onRetry(reattach);
@@ -380,7 +400,7 @@ function makeBody(l: Leaf, key: string): Body {
         if (focus === l.id) b.tv.focus();
       }).catch(e => { ld.done(); el.innerHTML = card('Could not attach', errMsg(e), `<button class="btn primary" data-act="reattach" data-leaf="${l.id}">Try again</button>`, 'loggedout'); });
     } else if (mode === 'starting' || mode === 'loading') {
-      loader(el, mode === 'starting' ? 'Starting the session in the background…' : 'Looking for the session…');
+      loader(el, mode === 'starting' ? 'Starting the session…' : 'Looking for the session…');
     } else if (mode === 'external' && s) {
       const t = takeovers.get(takeKey(s.host, s.sessionId));
       if (t?.state === 'running' || (!t && wantTake.has(wsKeyOf(s)))) {
@@ -389,7 +409,7 @@ function makeBody(l: Leaf, key: string): Body {
         el.innerHTML = card(`Taking over ${esc(s.name)} when this turn finishes`, `It is working in another terminal (pid ${s.pid}). When the turn ends swarmroom closes it there and resumes it here, with the same conversation${s.rc ? ' and Remote Control' : ''}.`,
           `<button class="btn" data-act="takenow" data-leaf="${l.id}" title="Interrupts the turn that is running">Take over now</button><button class="btn ghost" data-act="canceltake" data-host="${esc(v.host)}" data-id="${esc(s.sessionId)}">Cancel</button>`, 'working');
       } else {
-        el.innerHTML = card(`${esc(s.name)} is open in another terminal`, `${t?.state === 'error' ? `<span class="errtext">${esc(t.msg)}</span><br>` : ''}To show it here, swarmroom closes it in that terminal (pid ${s.pid}) and resumes it in the background, with the same conversation${s.rc ? ' and Remote Control' : ''}.`,
+        el.innerHTML = card(`${esc(s.name)} is open in another terminal`, `${t?.state === 'error' ? `<span class="errtext">${esc(t.msg)}</span><br>` : ''}To show it here, swarmroom closes it in that terminal (pid ${s.pid}) and resumes it here, with the same conversation${s.rc ? ' and Remote Control' : ''}.`,
           `<button class="btn primary" data-act="take" data-leaf="${l.id}">${ic('session', 'sm')} Open it here</button>`, s.ui);
       }
     } else if (mode === 'stale' && s) {
@@ -694,7 +714,7 @@ function newSession(prompt = '', hostId?: string) {
   let rc = S?.settings.remoteControlDefault ?? true;
   const recent = [...new Set(allSessions().filter(s => s.host === host).map(s => s.cwd))].slice(0, 8);
   openVeil(`<div class="modal" role="dialog">
-    <header><h2>New session</h2><p>Starts Claude Code in the background on the host you pick, then attaches it here.</p></header>
+    <header><h2>New session</h2><p>Starts Claude Code on the host you pick. It runs in swarmroom's agent there, so it keeps running when swarmroom or this page closes.</p></header>
     <div class="mb">
       <div class="field"><label>Host</label><div class="hostpick">${hostsList.map(h => `<button data-h="${esc(h.id)}" class="${h.id === host ? 'on' : ''}" ${h.reachable && !h.noClaude ? '' : 'disabled'}>${ic(h.local ? 'laptop' : 'server', 'sm')}<b>${esc(h.name)}</b><small>${h.reachable ? (h.noClaude ? 'no claude' : h.local ? 'local' : h.latencyMs + ' ms') : 'offline'}</small></button>`).join('')}</div></div>
       <div class="two"><div class="field"><label>Folder</label><input class="input" id="nsDir" value="${esc(f?.cwd || recent[0] || '~')}" list="nsDirs"><datalist id="nsDirs">${recent.map(d => `<option value="${esc(d)}">`).join('')}</datalist></div>
@@ -703,7 +723,7 @@ function newSession(prompt = '', hostId?: string) {
       <div class="field"><label>Permission mode</label><select class="input" id="nsPerm"><option value="">Default</option><option value="auto">Auto</option><option value="acceptEdits">Accept edits</option><option value="plan">Plan</option><option value="manual">Manual</option></select></div></div>
       <div class="toggle"><div class="t"><b>${ic('rc', 'sm')} Remote Control</b><small>Reach this session from claude.ai and the Claude app. Default set in Settings.</small></div><button class="sw ${rc ? 'on' : ''}" id="nsRc" aria-label="Remote Control"></button></div>
       <div class="field"><label>First prompt</label><textarea class="input" id="nsPrompt" placeholder="Optional. Paste from Promptpad, or leave empty to start idle.">${esc(prompt)}</textarea>
-      <div class="hint">Runs <code>claude --bg</code> on the host, then <code>claude attach</code> in a pane.</div></div>
+      <div class="hint">Runs <code>claude</code> in a terminal held by the host's agent (<code>claude --bg</code> on a host without one).</div></div>
       <div class="err" id="nsErr"></div>
     </div>
     <footer><span class="sp">Ctrl+Enter to start · Esc to cancel</span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="nsGo">${ic('plus', 'sm')} Start session</button></footer></div>`);
@@ -720,6 +740,16 @@ function newSession(prompt = '', hostId?: string) {
     const req = { host, cwd: val('#nsDir'), name: val('#nsName'), model: val('#nsModel'), permissionMode: val('#nsPerm'), remoteControl: rc, prompt: val('#nsPrompt') };
     try {
       const r = await api.newSession(req);
+      if (r.term) {
+        // it runs in swarmroom's agent: show its terminal right away
+        heldHint.set(host + '|' + r.id, { term: r.term, at: Date.now() });
+        pending.set(host + '|' + r.id, Date.now());
+        closeVeil();
+        switchTo(host + '|' + r.id);
+        toast(`Started ${esc(req.name || 'a session')} on ${esc(hostOf(host)?.name)}${rc ? ' · Remote Control on' : ''}`);
+        poll();
+        return;
+      }
       btn.innerHTML = '<span class="spinner"></span> Waiting for the session…';
       let s: Session | null = null;
       for (let i = 0; i < 30 && !s; i++) { await poll(true); s = findSession(host, r.id); if (!s) await new Promise(res => setTimeout(res, 700)); }
@@ -994,7 +1024,7 @@ function driveTakeovers() {
   for (const l of leaves()) {
     if (l.v.k !== 'session') continue;
     const s = findSession(l.v.host, l.v.id);
-    if (!s || s.kind === 'background' || !s.running || s.ui === 'loggedout' || s.ui === 'offline') continue;
+    if (!s || s.kind === 'background' || s.held || !s.running || s.ui === 'loggedout' || s.ui === 'offline') continue;
     const k = takeKey(s.host, s.sessionId);
     const t = takeovers.get(k);
     const asked = wantTake.has(wsKeyOf(s));

@@ -2,6 +2,7 @@ package claude
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -110,5 +111,16 @@ func TestSortByActivity(t *testing.T) {
 	SortSessions(s)
 	if s[0].ID != "old-but-busy" || s[1].ID != "new-but-quiet" || s[2].ID != "stopped" {
 		t.Fatalf("%v", s)
+	}
+}
+
+func TestInteractiveArgs(t *testing.T) {
+	a, err := NewSession{Cwd: "/x/proj", Name: "n", RemoteControl: true, Prompt: "do it"}.InteractiveArgs("sid-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--session-id", "sid-1", "--name", "n", "--remote-control", "n", "--", "do it"}
+	if strings.Join(a, "|") != strings.Join(want, "|") {
+		t.Fatalf("args = %q", a)
 	}
 }

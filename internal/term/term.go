@@ -26,6 +26,7 @@ type Info struct {
 	Alive   bool      `json:"alive"`
 	Started time.Time `json:"started"`
 	Viewers int       `json:"viewers"`
+	Orphan  bool      `json:"orphan,omitempty"` // agent: still running, but its terminal is gone
 }
 
 // Term is one running program.

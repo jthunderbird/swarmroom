@@ -44,6 +44,9 @@ func (h Host) Auth() string {
 func (h Host) Local() bool { return h.SSH == "" }
 
 // remotePath puts the usual Claude Code install folders on PATH for non-login ssh commands.
+// RemotePath is remotePath for other packages.
+const RemotePath = remotePath
+
 const remotePath = `PATH="$HOME/.local/bin:$HOME/.claude/local:$HOME/bin:/usr/local/bin:$PATH"; export PATH; `
 
 // Quote returns s as one single-quoted POSIX shell word.
@@ -152,6 +155,9 @@ func (h Host) TermCommand(kind, cwd, session string) (name string, args []string
 }
 
 // quoteHome quotes a path but keeps a leading ~/ expandable.
+// QuoteHome quotes a remote path, keeping a leading ~/ expandable.
+func QuoteHome(p string) string { return quoteHome(p) }
+
 func quoteHome(p string) string {
 	if p == "~" {
 		return `"$HOME"`
@@ -169,6 +175,9 @@ func CdThen(dir, cmd string) string {
 	}
 	return "cd " + quoteHome(dir) + " && " + cmd
 }
+
+// LocalShell is the login shell for terminals on this computer.
+func LocalShell() (string, []string, string) { return localShell() }
 
 func localShell() (string, []string, string) {
 	home, _ := os.UserHomeDir()
