@@ -1,0 +1,15 @@
+swarmroom
+Copyright (c) JT
+
+This product includes software developed by third parties, bundled into the
+web UI or linked into the binary:
+
+- xterm.js (@xterm/xterm, @xterm/addon-fit, @xterm/addon-web-links), MIT License,
+  https://github.com/xtermjs/xterm.js
+- go-pty, MIT License, https://github.com/aymanbagabas/go-pty
+- coder/websocket, ISC License, https://github.com/coder/websocket
+- Icon shapes adapted from Lucide, ISC License, https://lucide.dev
+
+swarmroom starts and embeds two sibling projects at run time (not bundled):
+- hivewire, https://github.com/jthunderbird/hivewire
+- promptpad (MIT), https://github.com/jthunderbird/promptpad

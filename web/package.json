@@ -1,0 +1,19 @@
+{
+  "name": "swarmroom-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && node -e \"require('fs').writeFileSync('../internal/server/dist/.keep','')\""
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^7.1.4"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-web-links": "^0.11.0",
+    "@xterm/xterm": "^5.5.0"
+  }
+}

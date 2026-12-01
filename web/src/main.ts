@@ -1,0 +1,803 @@
+// swarmroom web UI: sidebar of hosts and sessions, a split-pane stage, and full-screen promptpad and hivewire.
+import './style.css';
+import './app.css';
+import { ic } from './icons';
+import { api, type HostState, type Session, type State, type TermInfo } from './api';
+import { TermView, setAppKeys } from './termview';
+
+// ================= types =================
+type View =
+  | { k: 'session'; host: string; id: string }
+  | { k: 'term'; id: string }
+  | { k: 'pad' }
+  | { k: 'hive'; host?: string; id?: string }
+  | { k: 'empty'; from?: { host: string; id: string } };
+interface Leaf { t: 'leaf'; id: string; v: View }
+interface Split { t: 'split'; id: string; dir: 'row' | 'col'; a: Node; b: Node; ratio: number }
+type Node = Leaf | Split;
+
+const $ = <T extends Element = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector(s) as T | null;
+const $$ = <T extends Element = HTMLElement>(s: string, r: ParentNode = document) => [...r.querySelectorAll(s)] as T[];
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+const ls = {
+  get(k: string) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
+};
+
+// ================= state =================
+let S: State | null = null;
+let uid = Date.now() % 100000;
+const nid = () => 'n' + (uid++).toString(36);
+const leaf = (v: View): Leaf => ({ t: 'leaf', id: nid(), v });
+const mkSplit = (dir: 'row' | 'col', a: Node, b: Node, ratio = 0.5): Split => ({ t: 'split', id: nid(), dir, a, b, ratio });
+
+let layout: Node = leaf({ k: 'empty' });
+let focus = layout.id;
+let maxed: string | null = null;
+let full: 'pad' | 'hive' | null = null;
+let theme: 'dark' | 'light' = (ls.get('swarmroom.theme') as 'dark' | 'light') || 'dark';
+const closedHosts = new Set<string>(JSON.parse(ls.get('swarmroom.closedHosts') || '[]'));
+const pending = new Map<string, number>(); // host|id of sessions we just started -> time
+let splitDir: 'row' | 'col' = 'row';
+
+try {
+  const saved = JSON.parse(ls.get('swarmroom.layout.v1') || 'null');
+  if (saved?.layout) { layout = saved.layout; focus = saved.focus; }
+} catch { /* start fresh */ }
+const save = () => ls.set('swarmroom.layout.v1', JSON.stringify({ layout, focus }));
+
+function leaves(n: Node = layout, out: Leaf[] = []): Leaf[] {
+  if (n.t === 'leaf') out.push(n); else { leaves(n.a, out); leaves(n.b, out); }
+  return out;
+}
+const findLeaf = (id: string | null) => leaves().find(l => l.id === id) || null;
+function mapTree(n: Node, fn: (n: Node) => Node | undefined): Node {
+  const r = fn(n);
+  if (r !== undefined) return r;
+  if (n.t === 'split') { n.a = mapTree(n.a, fn); n.b = mapTree(n.b, fn); }
+  return n;
+}
+function splitLeaf(id: string, dir: 'row' | 'col', v: View) {
+  if (v.k === 'empty' && !v.from) {
+    const o = findLeaf(id);
+    if (o?.v.k === 'session') v.from = { host: o.v.host, id: o.v.id };
+    else if (o?.v.k === 'hive' && o.v.host && o.v.id) v.from = { host: o.v.host, id: o.v.id };
+  }
+  const nl = leaf(v);
+  layout = mapTree(layout, n => (n.t === 'leaf' && n.id === id ? mkSplit(dir, n, nl) : undefined));
+  focus = nl.id; maxed = null; full = null;
+  renderAll();
+}
+function closeLeaf(id: string) {
+  if (layout.t === 'leaf') { layout.v = { k: 'empty' }; renderAll(); return; }
+  layout = mapTree(layout, n => {
+    if (n.t !== 'split') return undefined;
+    if (n.a.t === 'leaf' && n.a.id === id) return n.b;
+    if (n.b.t === 'leaf' && n.b.id === id) return n.a;
+    return undefined;
+  });
+  if (!findLeaf(focus)) focus = leaves()[0].id;
+  if (maxed === id) maxed = null;
+  renderAll();
+}
+const sameView = (a: View, b: View) => JSON.stringify(a) === JSON.stringify(b);
+function showIn(v: View, where: 'focus' | 'right' = 'focus') {
+  full = null;
+  const ex = leaves().find(l => sameView(l.v, v));
+  if (ex) { focus = ex.id; renderAll(); focusBody(ex.id); return; }
+  if (where === 'right') return splitLeaf(focus, 'row', v);
+  const f = findLeaf(focus) || leaves()[0];
+  f.v = v; focus = f.id; renderAll(); focusBody(f.id);
+}
+
+// ================= lookups =================
+const hostOf = (id: string) => S?.hosts.find(h => h.id === id);
+const allSessions = () => (S?.hosts ?? []).flatMap(h => h.sessions);
+const findSession = (host: string, id: string) => hostOf(host)?.sessions.find(s => s.id === id || s.sessionId === id) || null;
+const termOf = (id: string) => S?.terms.find(t => t.id === id) || null;
+function focusedSession(): Session | null {
+  const f = findLeaf(focus);
+  if (f?.v.k === 'session') return findSession(f.v.host, f.v.id);
+  if (f?.v.k === 'hive' && f.v.host && f.v.id) return findSession(f.v.host, f.v.id);
+  if (f?.v.k === 'empty' && f.v.from) return findSession(f.v.from.host, f.v.from.id);
+  return null;
+}
+const LABEL: Record<string, string> = { working: 'Working', waiting: 'Needs you', idle: 'Idle', stale: 'Stale', failed: 'Failed', loggedout: 'Logged out', offline: 'Host offline' };
+const base = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+function ago(ms: number) {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return 'now';
+  if (s < 3600) return Math.floor(s / 60) + 'm';
+  if (s < 86400) return Math.floor(s / 3600) + 'h';
+  return Math.floor(s / 86400) + 'd';
+}
+
+// ================= toasts =================
+function toast(msg: string, kind: 'ok' | 'err' = 'ok', action?: { label: string; run: () => void }) {
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.innerHTML = `${ic(kind === 'ok' ? 'check' : 'x')}<span class="sp">${msg}</span>${action ? `<button class="btn sm ghost" data-tact>${esc(action.label)}</button>` : ''}`;
+  if (action) (el.querySelector('[data-tact]') as HTMLElement).onclick = () => { action.run(); el.remove(); };
+  $('#toasts')!.append(el);
+  setTimeout(() => el.remove(), kind === 'err' ? 8000 : 4200);
+}
+const errMsg = (e: unknown) => esc((e as Error)?.message ?? e);
+
+// ================= sidebar =================
+function rcState(s: Session) { return !s.rc ? (s.running ? 'off' : 'off') : 'live'; }
+function rcPill(s: Session) {
+  const st = rcState(s);
+  const tip = st === 'live'
+    ? 'Remote Control connected: reachable from claude.ai and the Claude app.'
+    : 'Remote Control off. New sessions start with it on (Settings); in a running session type /remote-control.';
+  return `<span class="rcpill ${st}" title="${tip}">${ic('rc')}${st === 'off' ? 'off' : 'RC'}</span>`;
+}
+function sessionItem(s: Session) {
+  const cur = leaves().some(l => l.id === focus && l.v.k === 'session' && l.v.host === s.host && l.v.id === s.id);
+  const dim = s.ui === 'stale' || s.ui === 'offline' || s.ui === 'failed';
+  const badge = s.ui === 'idle' ? '' : `<span class="badge ${s.ui} hideonhover">${LABEL[s.ui]}</span>`;
+  const kind = s.kind === 'background' ? '' : `<span title="Interactive session in another terminal: status only. Type /bg there to manage it here.">· ext</span>`;
+  return `<div class="item ${cur ? 'cur' : ''} ${dim ? 'dim' : ''}" data-act="open" data-host="${esc(s.host)}" data-id="${esc(s.id)}" title="${esc(s.name)} · ${esc(s.cwd)}">
+    <span class="sdot st ${s.ui}"></span>
+    <div class="body">
+      <div class="name"><span>${esc(s.name)}</span></div>
+      <div class="line2"><div class="meta">${ic('folder')}${esc(base(s.cwd))}<span>·</span>${ago(s.startedAt)}${kind}</div>${rcPill(s)}</div>
+    </div>
+    <div class="right">${badge}
+      <span class="hov"><button class="iconbtn" style="width:22px;height:22px" data-act="side" data-host="${esc(s.host)}" data-id="${esc(s.id)}" title="Open to the side">${ic('right', 'sm')}</button>
+      <button class="iconbtn" style="width:22px;height:22px" data-act="smenu" data-host="${esc(s.host)}" data-id="${esc(s.id)}" title="More">${ic('more', 'sm')}</button></span>
+    </div>
+  </div>`;
+}
+function termItem(t: TermInfo) {
+  const cur = leaves().some(l => l.id === focus && l.v.k === 'term' && l.v.id === t.id);
+  return `<div class="item ${cur ? 'cur' : ''} ${t.alive ? '' : 'dim'}" data-act="openterm" data-id="${t.id}">
+    <span style="color:var(--muted);margin-top:1px">${ic('term', 'sm')}</span>
+    <div class="body"><div class="name"><span>${esc(hostOf(t.host)?.name ?? t.host)}</span>${t.alive ? '' : '<span class="badge stale">exited</span>'}</div>
+    <div class="meta">${esc(t.cwd || '~')}</div></div>
+    <div class="right"><span class="hov"><button class="iconbtn" style="width:22px;height:22px" data-act="sideterm" data-id="${t.id}" title="Open to the side">${ic('right', 'sm')}</button>
+    <button class="iconbtn" style="width:22px;height:22px" data-act="killterm" data-id="${t.id}" title="Close terminal">${ic('x', 'sm')}</button></span></div>
+  </div>`;
+}
+function hostHead(h: HostState) {
+  const ok = h.reachable, lat = !h.polled ? '…' : !ok ? 'offline' : h.local ? '' : h.latencyMs + ' ms';
+  const warn = h.noClaude ? 'claude not found' : ok && !h.loggedIn ? 'logged out' : '';
+  return `<div class="hosthead" data-act="togglehost" data-id="${esc(h.id)}" title="${esc(h.error || h.ssh || 'this computer')}">${ic('chev', 'xs chev')}${ic(h.local ? 'laptop' : 'server', 'sm')}
+    <span class="nm">${esc(h.name)}</span><span class="hdot ${ok || !h.polled ? '' : 'down'}"></span>
+    ${warn ? `<span class="badge loggedout" style="margin-left:4px">${warn}</span>` : ''}
+    <span class="lat ${ok || !h.polled ? '' : 'bad'}">${lat}</span>
+    <button class="iconbtn add" data-act="newsession" data-host="${esc(h.id)}" title="New session on ${esc(h.name)}">${ic('plus', 'xs')}</button>
+    <button class="iconbtn add" data-act="hmenu" data-id="${esc(h.id)}" title="Host actions">${ic('more', 'xs')}</button></div>`;
+}
+function renderSide() {
+  const side = $('#side')!;
+  const scroll = $('.scroll', side)?.scrollTop ?? 0;
+  const ss = allSessions();
+  const c = (u: string) => ss.filter(s => s.ui === u).length;
+  const problems = c('loggedout') + c('offline');
+  const shells = (S?.terms ?? []).filter(t => t.kind === 'shell');
+  const hw = S?.hivewire;
+  side.innerHTML = `
+    <div class="brand"><div class="logo"><span></span></div><b>swarmroom</b><span class="sp"></span>
+      <button class="iconbtn" data-act="theme" title="Toggle theme">${ic(theme === 'dark' ? 'sun' : 'moon')}</button></div>
+    <div class="apps">
+      <button class="appbtn pad ${full === 'pad' ? 'on' : ''}" data-act="full" data-app="pad">
+        <span class="glyph">${ic('pad', 'lg')}</span><span class="t"><b>Promptpad</b><small>${S?.pad.version ? esc(S.pad.version) + ' · your unsent prompts' : 'downloading…'}</small></span><kbd>Alt P</kbd></button>
+      <button class="appbtn hive ${full === 'hive' ? 'on' : ''}" data-act="full" data-app="hive">
+        <span class="glyph">${ic('hive', 'lg')}</span><span class="t"><b>Hivewire</b><small>${hw?.running ? '<span class="livedot"></span>running' : '<span class="livedot off"></span>' + (hw?.binary ? 'starting' : 'not installed')}</small></span><kbd>Alt H</kbd></button>
+    </div>
+    <button class="search" data-act="palette">${ic('search', 'sm')}<span>Search sessions, run command…</span><kbd>Ctrl ⇧ K</kbd></button>
+    <div class="scroll">
+      <div class="sec">Sessions<span class="sp"></span><button class="iconbtn" data-act="newsession" title="New session">${ic('plus', 'sm')}</button></div>
+      <div class="legend" title="Remote Control per session"><span><span class="rcpill live">${ic('rc')}RC</span> remote live</span><span><span class="rcpill off">${ic('rc')}off</span> local only</span></div>
+      <div class="summary">
+        ${c('working') ? `<i><span class="sdot working mini"></span>${c('working')} working</i>` : ''}
+        ${c('waiting') ? `<i><span class="sdot waiting mini"></span>${c('waiting')} needs you</i>` : ''}
+        ${problems ? `<i><span class="sdot loggedout mini"></span>${problems} problem${problems > 1 ? 's' : ''}</i>` : ''}
+      </div>
+      ${(S?.hosts ?? []).map(h => `<div class="host ${closedHosts.has(h.id) ? 'closed' : ''}">${hostHead(h)}
+        <div class="items">${h.sessions.map(sessionItem).join('') || `<div class="none">${h.polled ? (h.reachable ? 'No sessions' : esc(h.error || 'unreachable')) : 'Checking…'}</div>`}</div></div>`).join('')}
+      <div class="sec">Terminals<span class="sp"></span><button class="iconbtn" data-act="newterm" title="New terminal">${ic('plus', 'sm')}</button></div>
+      <div style="margin:0 6px">${shells.map(termItem).join('') || '<div class="none">None open</div>'}</div>
+      <div class="sec">Hosts<span class="sp"></span><button class="iconbtn" data-act="addhost" title="Add SSH host">${ic('plus', 'sm')}</button></div>
+      <div class="none" style="padding-left:14px">${(S?.hosts.length ?? 1) - 1} SSH host${(S?.hosts.length ?? 1) - 1 === 1 ? '' : 's'} · <a href="#" data-act="addhost">Add host</a></div>
+    </div>
+    <div class="sidefoot">
+      <div class="acct"><div class="avatar">${ic('session', 'sm')}</div><div><b>Claude Code ${esc(hostOf('local')?.version || '')}</b><small>${hostOf('local')?.loggedIn ? 'signed in on this computer' : 'not signed in here'}</small></div></div>
+      <button class="iconbtn" data-act="settings" title="Settings">${ic('sliders')}</button>
+    </div>`;
+  const sc = $('.scroll', side);
+  if (sc) sc.scrollTop = scroll;
+}
+
+// ================= pane bodies (persistent) =================
+interface Body { key: string; el: HTMLElement; tv?: TermView; dispose(): void }
+const bodies = new Map<string, Body>();
+const frames: Record<string, HTMLIFrameElement> = {};
+
+function sessionMode(v: Extract<View, { k: 'session' }>): string {
+  const h = hostOf(v.host);
+  const s = findSession(v.host, v.id);
+  if (!s) return pending.has(v.host + '|' + v.id) && Date.now() - pending.get(v.host + '|' + v.id)! < 60000 ? 'starting' : (h?.polled ? 'gone' : 'loading');
+  if (h && !h.reachable) return 'offline';
+  if (s.ui === 'loggedout') return 'loggedout';
+  if (!s.running) return 'stale';
+  if (s.kind !== 'background') return 'external';
+  return 'attach';
+}
+function bodyKey(v: View): string {
+  switch (v.k) {
+    case 'session': return `s|${v.host}|${v.id}|${sessionMode(v)}`;
+    case 'term': return `t|${v.id}|${termOf(v.id) ? 'ok' : S ? 'gone' : 'loading'}`;
+    case 'pad': return 'pad';
+    case 'hive': return `h|${v.host ?? ''}|${v.id ?? ''}`;
+    case 'empty': return `e|${v.from?.host ?? ''}|${v.from?.id ?? ''}|${allSessions().map(s => s.id + s.ui).join(',')}`;
+  }
+}
+function card(title: string, text: string, buttons: string, dot = '') {
+  return `<div class="blocker"><div class="card"><h3>${dot ? `<span class="sdot ${dot}"></span>` : ''}${title}</h3><p>${text}</p><div class="row">${buttons}</div></div></div>`;
+}
+function iframe(src: string) {
+  const f = document.createElement('iframe');
+  f.className = 'appframe';
+  f.src = src;
+  f.setAttribute('allow', 'clipboard-read; clipboard-write');
+  return f;
+}
+function makeBody(l: Leaf, key: string): Body {
+  const el = document.createElement('div');
+  el.className = 'pbody';
+  const b: Body = { key, el, dispose() { b.tv?.dispose(); el.remove(); } };
+  const v = l.v;
+  if (v.k === 'session') {
+    const s = findSession(v.host, v.id);
+    const h = hostOf(v.host);
+    const mode = sessionMode(v);
+    const hn = esc(h?.name ?? v.host);
+    if (mode === 'attach' && s) {
+      el.innerHTML = '<div class="loadingterm"><span class="spinner"></span> Attaching…</div>';
+      api.newTerm({ host: v.host, kind: 'attach', session: s.id, cols: 120, rows: 32 }).then(t => {
+        if (!el.isConnected && bodies.get(l.id) !== b) return;
+        el.innerHTML = '';
+        b.tv = new TermView(t.id);
+        b.tv.onExit = () => {
+          el.insertAdjacentHTML('beforeend', card('Detached', 'The attach ended. The session itself keeps running.', `<button class="btn primary" data-act="reattach" data-leaf="${l.id}">${ic('refresh', 'sm')} Attach again</button>`));
+        };
+        el.append(b.tv.el);
+        if (focus === l.id) b.tv.focus();
+      }).catch(e => { el.innerHTML = card('Could not attach', errMsg(e), `<button class="btn primary" data-act="reattach" data-leaf="${l.id}">Try again</button>`, 'loggedout'); });
+    } else if (mode === 'starting' || mode === 'loading') {
+      el.innerHTML = '<div class="loadingterm"><span class="spinner"></span> Starting session…</div>';
+    } else if (mode === 'external' && s) {
+      el.innerHTML = card(`${esc(s.name)} runs in another terminal`, `This is an interactive session (pid ${s.pid}) started outside swarmroom, so it can't be attached here. Status and Remote Control still show live. To manage it here, type <code>/bg</code> in that terminal.`,
+        `<button class="btn" data-act="cwdterm" data-host="${esc(v.host)}" data-id="${esc(s.id)}">${ic('term', 'sm')} Terminal in ${esc(base(s.cwd))}</button><button class="btn" data-act="hivefor" data-host="${esc(v.host)}" data-id="${esc(s.id)}">${ic('hive', 'sm')} Hivewire for it</button>`, s.ui);
+    } else if (mode === 'stale' && s) {
+      el.innerHTML = card(`${esc(s.name)} is ${s.state === 'failed' ? 'failed' : 'parked'}`, 'The background session is no longer running (finished, stopped, or stopped by the supervisor after about an hour unattached). Its conversation is on disk; respawning picks it up where it left off.',
+        `<button class="btn primary" data-act="sact" data-verb="respawn" data-host="${esc(v.host)}" data-id="${esc(s.id)}">${ic('refresh', 'sm')} Respawn</button><button class="btn ghost danger" data-act="sact" data-verb="rm" data-host="${esc(v.host)}" data-id="${esc(s.id)}">Remove</button>`, 'stale');
+    } else if (mode === 'loggedout') {
+      el.innerHTML = card(`Logged out on ${hn}`, '<code>claude auth status</code> reports not logged in on this host. Log in from a terminal there; sessions resume when Claude Code is signed in again.',
+        `<button class="btn primary" data-act="loginterm" data-host="${esc(v.host)}">${ic('login', 'sm')} Open a terminal to log in</button>`, 'loggedout');
+    } else if (mode === 'offline') {
+      el.innerHTML = card(`${hn} is unreachable`, `<code>${esc(h?.error || 'ssh failed')}</code><br>The session may still be running there. swarmroom keeps retrying.`, '', 'offline');
+    } else {
+      el.innerHTML = card('Session not found', 'It may have been removed. Pick another from the left.', `<button class="btn" data-act="emptyhere" data-leaf="${l.id}">Choose something else</button>`);
+    }
+  } else if (v.k === 'term') {
+    if (termOf(v.id)) {
+      b.tv = new TermView(v.id);
+      b.tv.onExit = () => { /* the sidebar shows it exited */ };
+      el.append(b.tv.el);
+    } else if (S) {
+      el.innerHTML = card('Terminal closed', 'This terminal no longer exists (closed, or swarmroom restarted).', `<button class="btn primary" data-act="emptyhere" data-leaf="${l.id}">Choose something else</button>`);
+    } else el.innerHTML = '<div class="loadingterm"><span class="spinner"></span></div>';
+  } else if (v.k === 'pad') {
+    el.append(iframe('promptpad/'));
+  } else if (v.k === 'hive') {
+    const s = v.host && v.id ? findSession(v.host, v.id) : null;
+    el.append(iframe('hivewire/' + (s ? '?session=' + encodeURIComponent(s.sessionId) : '')));
+  } else {
+    el.innerHTML = emptyHTML(l);
+  }
+  return b;
+}
+function emptyHTML(l: Leaf) {
+  const v = l.v as Extract<View, { k: 'empty' }>;
+  const from = v.from ? findSession(v.from.host, v.from.id) : null;
+  const list = allSessions().filter(x => x.ui !== 'offline').slice(0, 8);
+  return `<div class="empty" style="overflow:auto"><div style="width:100%"><h4 style="margin-bottom:10px">Open in this pane</h4>
+    ${list.length ? `<div class="launch-sess">${list.map(x => `<button data-act="fillsess" data-host="${esc(x.host)}" data-id="${esc(x.id)}" data-leaf="${l.id}"><span class="sdot ${x.ui}"></span><span class="nm">${esc(x.name)}</span>${rcPill(x)}<small>${esc(hostOf(x.host)?.name ?? '')}</small></button>`).join('')}</div>` : ''}
+    <div class="launch">
+      ${from ? `<button data-act="fill" data-k="hive" data-host="${esc(from.host)}" data-id="${esc(from.id)}" data-leaf="${l.id}"><span style="color:var(--hive)">${ic('hive')}</span><b>Hivewire · this session</b><small>${esc(from.name)}</small></button>`
+      : `<button data-act="fill" data-k="hive" data-leaf="${l.id}"><span style="color:var(--hive)">${ic('hive')}</span><b>Hivewire</b><small>All live subagents</small></button>`}
+      <button data-act="fill" data-k="pad" data-leaf="${l.id}"><span style="color:var(--pad)">${ic('pad')}</span><b>Promptpad</b><small>Your unsent prompts</small></button>
+      <button data-act="fill" data-k="term" data-leaf="${l.id}">${ic('term')}<b>Terminal</b><small>${from ? `On ${esc(hostOf(from.host)?.name)} in ${esc(base(from.cwd))}` : 'On this computer'}</small></button>
+      <button data-act="newsession">${ic('plus')}<b>New session</b><small>Any host</small></button>
+    </div></div></div>`;
+}
+function bodyFor(l: Leaf): Body {
+  const key = bodyKey(l.v);
+  let b = bodies.get(l.id);
+  if (b && b.key === key) return b;
+  b?.dispose();
+  b = makeBody(l, key);
+  bodies.set(l.id, b);
+  return b;
+}
+function gcBodies() {
+  const live = new Set(leaves().map(l => l.id));
+  for (const [id, b] of bodies) if (!live.has(id)) { b.dispose(); bodies.delete(id); }
+}
+function focusBody(id: string) { requestAnimationFrame(() => bodies.get(id)?.tv?.focus()); }
+
+// ================= pane headers =================
+function viewTitle(v: View) {
+  if (v.k === 'session') {
+    const s = findSession(v.host, v.id), h = hostOf(v.host);
+    if (!s) return `${ic('session', 'k-session')}<b>${esc(v.id)}</b>`;
+    return `${ic('session', 'k-session')}<b>${esc(s.name)}</b><span class="badge host">${esc(h?.name ?? '')}</span><span class="badge ${s.ui}">${LABEL[s.ui]}</span>${rcPill(s)}`;
+  }
+  if (v.k === 'term') { const t = termOf(v.id); return `${ic('term', 'k-term')}<b>${esc(t ? hostOf(t.host)?.name ?? t.host : 'terminal')}</b><span class="sub">${esc(t?.cwd || '')}</span>`; }
+  if (v.k === 'pad') return `${ic('pad', 'k-pad')}<b>Promptpad</b>`;
+  if (v.k === 'hive') { const s = v.host && v.id ? findSession(v.host, v.id) : null; return `${ic('hive', 'k-hive')}<b>Hivewire</b><span class="sub">${s ? '· ' + esc(s.name) : '· all sessions'}</span>`; }
+  return `${ic('layout')}<b>New pane</b>`;
+}
+function headHTML(l: Leaf) {
+  return `<div class="ttl">${viewTitle(l.v)}</div>
+    <div class="acts">
+      <button class="iconbtn" data-act="split" data-dir="row" data-leaf="${l.id}" title="Split this pane right (Ctrl+\\)">${ic('right', 'sm')}</button>
+      <button class="iconbtn" data-act="split" data-dir="col" data-leaf="${l.id}" title="Split this pane down (Ctrl+Shift+\\)">${ic('down', 'sm')}</button>
+      <button class="splitbtn" data-act="splitmenu" data-leaf="${l.id}" title="Open beside: Hivewire for this session, Promptpad, a terminal or another session">${ic('plus', 'sm')}${ic('chev', 'xs')}</button>
+      <button class="iconbtn" data-act="max" data-leaf="${l.id}" title="${maxed ? 'Restore' : 'Maximize'}">${ic(maxed ? 'min' : 'max', 'sm')}</button>
+      <button class="iconbtn" data-act="close" data-leaf="${l.id}" title="Close pane">${ic('x', 'sm')}</button>
+    </div>`;
+}
+
+// ================= stage =================
+function paneEl(l: Leaf): HTMLElement {
+  const sec = document.createElement('section');
+  sec.className = 'pane' + (l.id === focus ? ' focus' : '');
+  sec.dataset.leaf = l.id;
+  const head = document.createElement('div');
+  head.className = 'phead';
+  head.innerHTML = headHTML(l);
+  sec.append(head, bodyFor(l).el);
+  return sec;
+}
+function nodeEl(n: Node): HTMLElement {
+  if (n.t === 'leaf') return paneEl(n);
+  const d = document.createElement('div');
+  d.className = 'split ' + n.dir;
+  d.dataset.split = n.id;
+  const ca = document.createElement('div'); ca.className = 'cell'; ca.style.flex = `${n.ratio} 1 0`; ca.append(nodeEl(n.a));
+  const g = document.createElement('div'); g.className = 'gutter'; g.dataset.gutter = n.id;
+  const cb = document.createElement('div'); cb.className = 'cell'; cb.style.flex = `${1 - n.ratio} 1 0`; cb.append(nodeEl(n.b));
+  d.append(ca, g, cb);
+  return d;
+}
+function fullEl(app: 'pad' | 'hive') {
+  const d = document.createElement('div');
+  d.className = 'full';
+  const isPad = app === 'pad';
+  d.innerHTML = `<div class="fullhead">
+      <button class="btn ghost sm" data-act="exitfull">${ic('back', 'sm')} Back to layout</button>
+      <span style="color:${isPad ? 'var(--pad)' : 'var(--hive)'}">${ic(isPad ? 'pad' : 'hive', 'lg')}</span><b>${isPad ? 'Promptpad' : 'Hivewire'}</b>
+      <span class="hide-narrow" style="color:var(--faint)">${isPad ? 'prompts you have not sent yet' : 'every subagent, live · started with swarmroom'}</span>
+      <span class="sp"></span>
+      <button class="btn sm" data-act="pinfull">${ic('right', 'sm')} Open as split pane</button><kbd class="hide-narrow">Esc</kbd></div>`;
+  const body = document.createElement('div');
+  body.className = 'pbody';
+  frames[app] ??= iframe(isPad ? 'promptpad/' : 'hivewire/');
+  body.append(frames[app]);
+  d.append(body);
+  return d;
+}
+function renderStage() {
+  const st = $('#stage')!;
+  // detach persistent bodies first so replaceChildren does not destroy them
+  for (const b of bodies.values()) b.el.remove();
+  if (full) { st.replaceChildren(fullEl(full)); }
+  else {
+    const m = maxed ? findLeaf(maxed) : null;
+    st.replaceChildren(m ? paneEl(m) : nodeEl(layout));
+  }
+  gcBodies();
+  save();
+}
+/** Cheap refresh after a poll: headers, and only bodies whose state changed. */
+function refreshPanes() {
+  for (const sec of $$('.pane', $('#stage')!)) {
+    const l = findLeaf(sec.dataset.leaf!);
+    if (!l) continue;
+    const head = $('.phead', sec)!;
+    const html = headHTML(l);
+    if (head.dataset.h !== html) { head.innerHTML = html; head.dataset.h = html; }
+    const b = bodies.get(l.id);
+    if (!b || b.key !== bodyKey(l.v)) {
+      const nb = bodyFor(l);
+      if (b) b.el.replaceWith(nb.el); else sec.append(nb.el);
+    }
+  }
+}
+function setFocus(id: string) {
+  if (focus === id) return;
+  focus = id;
+  $$('.pane').forEach(p => p.classList.toggle('focus', p.dataset.leaf === focus));
+  renderSide(); renderTop(); save();
+}
+
+// ================= top + status bars =================
+function renderTop() {
+  const s = focusedSession();
+  $('#topbar')!.innerHTML = `
+    <button class="iconbtn" id="menuBtn" data-act="drawer">${ic('menu')}</button>
+    <div class="crumb">${ic('layout', 'sm')}<span class="hide-narrow">${s ? esc(s.name) : 'swarmroom'}</span>
+      ${s ? `<span class="hide-narrow" style="color:var(--faint)">${esc(s.cwd)}</span>` : ''}</div>
+    <span class="sp"></span>
+    <div class="seg"><button data-act="split" data-dir="row" data-leaf="${focus}" title="Split the focused pane right (Ctrl+\\)">${ic('right', 'sm')}<span class="lbl">Split right</span></button>
+      <button data-act="split" data-dir="col" data-leaf="${focus}" title="Split the focused pane down (Ctrl+Shift+\\)">${ic('down', 'sm')}<span class="lbl">Split down</span></button>
+      <button data-act="hiveside" title="Hivewire for the focused session, beside it">${ic('hive', 'sm')}<span class="lbl">Hivewire</span></button>
+      <button data-act="padside" title="Promptpad beside the focused pane">${ic('pad', 'sm')}<span class="lbl">Promptpad</span></button></div>
+    <button class="btn primary" data-act="newsession">${ic('plus', 'sm')}<span class="hide-narrow">New session</span></button>`;
+}
+function renderStatus() {
+  if (!S) return;
+  const hw = S.hivewire;
+  $('#statusbar')!.innerHTML = `
+    ${S.hosts.map(h => `<span class="${h.local ? '' : ''}"><span class="hdot ${h.reachable || !h.polled ? '' : 'down'}"></span>${esc(h.name)}${h.local ? '' : h.reachable ? ' · ' + h.latencyMs + ' ms' : ' offline'}</span>`).join('')}
+    <span style="color:${hw.running ? 'var(--hive)' : 'var(--faint)'}" title="${esc(hw.error || hw.binary || '')}">${ic('hive', 'xs')} hivewire ${hw.running ? 'running' : hw.binary ? 'stopped' : 'not installed'}</span>
+    <span class="hide-narrow" title="${esc(S.pad.error || '')}">${ic('pad', 'xs')} promptpad ${esc(S.pad.version || '…')}</span>
+    <span class="hide-narrow">${ic('rc', 'xs')} Remote Control ${S.settings.remoteControlDefault ? 'on' : 'off'} for new sessions</span>
+    <span class="sp"></span><span class="hide-narrow">swarmroom ${esc(S.version)}</span>`;
+}
+function renderAll() { renderSide(); renderTop(); renderStage(); renderStatus(); }
+
+// ================= popovers =================
+function openPop(anchor: Element, html: string, align: 'right' | 'left' = 'right', onClick?: (b: HTMLElement) => void) {
+  const p = $('#pop')!;
+  p.innerHTML = html; p.classList.add('show');
+  const r = anchor.getBoundingClientRect(), pw = p.offsetWidth, ph = p.offsetHeight;
+  const x = align === 'right' ? r.right - pw : r.left;
+  let y = r.bottom + 6;
+  if (y + ph > innerHeight - 8) y = Math.max(8, r.top - ph - 6);
+  p.style.left = Math.max(8, Math.min(x, innerWidth - pw - 8)) + 'px';
+  p.style.top = y + 'px';
+  p.onclick = e => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-pact]'); if (b && onClick) onClick(b); };
+}
+const closePop = () => $('#pop')!.classList.remove('show');
+
+function splitMenu(btn: Element, lid: string) {
+  const l = findLeaf(lid)!;
+  const sess = l.v.k === 'session' ? findSession(l.v.host, l.v.id) : null;
+  const host = sess?.host ?? (l.v.k === 'term' ? termOf(l.v.id)?.host : undefined) ?? 'local';
+  const html = `<div class="mseg"><button class="${splitDir === 'row' ? 'on' : ''}" data-pact="dir" data-d="row">${ic('right', 'sm')} Right</button><button class="${splitDir === 'col' ? 'on' : ''}" data-pact="dir" data-d="col">${ic('down', 'sm')} Down</button></div>
+    <div class="msep"></div>
+    ${sess ? `<button class="mi" data-pact="hive-this"><span style="color:var(--hive)">${ic('hive')}</span>Hivewire · this session</button>` : ''}
+    <button class="mi" data-pact="pad"><span style="color:var(--pad)">${ic('pad')}</span>Promptpad</button>
+    <button class="mi" data-pact="term">${ic('term')}New terminal on ${esc(hostOf(host)?.name ?? host)}</button>
+    <button class="mi" data-pact="hive">${ic('hive')}Hivewire · all sessions</button>
+    ${allSessions().length ? '<div class="mlabel">Sessions</div>' : ''}
+    ${allSessions().slice(0, 12).map(s => `<button class="mi" data-pact="sess" data-host="${esc(s.host)}" data-id="${esc(s.id)}"><span class="sdot ${s.ui}"></span>${esc(s.name)}<small>${esc(hostOf(s.host)?.name ?? '')}</small></button>`).join('')}
+    <div class="msep"></div><button class="mi" data-pact="new">${ic('plus')}New session…</button>`;
+  openPop(btn, html, 'right', async b => {
+    const a = b.dataset.pact;
+    if (a === 'dir') { splitDir = b.dataset.d as 'row' | 'col'; splitMenu(btn, lid); return; }
+    closePop();
+    if (a === 'new') return newSession();
+    if (a === 'hive-this' && sess) return splitLeaf(lid, splitDir, { k: 'hive', host: sess.host, id: sess.id });
+    if (a === 'hive') return splitLeaf(lid, splitDir, { k: 'hive' });
+    if (a === 'pad') return splitLeaf(lid, splitDir, { k: 'pad' });
+    if (a === 'sess') return splitLeaf(lid, splitDir, { k: 'session', host: b.dataset.host!, id: b.dataset.id! });
+    if (a === 'term') {
+      const t = await openShell(host, sess?.cwd);
+      if (t) splitLeaf(lid, splitDir, { k: 'term', id: t.id });
+    }
+  });
+}
+function sessionMenu(btn: Element, host: string, id: string) {
+  const s = findSession(host, id);
+  if (!s) return;
+  openPop(btn, `
+    <button class="mi" data-pact="open">${ic('session')}Open here</button>
+    <button class="mi" data-pact="side">${ic('right')}Open to the side</button>
+    <button class="mi" data-pact="hive"><span style="color:var(--hive)">${ic('hive')}</span>Hivewire for this session</button>
+    <button class="mi" data-pact="term">${ic('term')}Terminal in ${esc(base(s.cwd))}</button>
+    ${s.kind === 'background' ? `<div class="msep"></div>
+    ${s.running ? `<button class="mi" data-pact="stop">${ic('stop')}Stop<small>claude stop</small></button>` : `<button class="mi" data-pact="respawn">${ic('refresh')}Respawn<small>claude respawn</small></button>`}
+    ${s.running ? '' : `<button class="mi danger" data-pact="rm">${ic('x')}Remove<small>claude rm</small></button>`}` : ''}`, 'left', async b => {
+    closePop();
+    const a = b.dataset.pact;
+    if (a === 'open') showIn({ k: 'session', host, id });
+    if (a === 'side') showIn({ k: 'session', host, id }, 'right');
+    if (a === 'hive') splitLeaf(focus, 'row', { k: 'hive', host, id });
+    if (a === 'term') { const t = await openShell(host, s.cwd); if (t) splitLeaf(focus, 'col', { k: 'term', id: t.id }); }
+    if (a === 'stop' || a === 'respawn' || a === 'rm') sessionAction(host, s.id, a);
+  });
+}
+function hostMenu(btn: Element, id: string) {
+  const h = hostOf(id);
+  if (!h) return;
+  openPop(btn, `
+    <button class="mi" data-pact="new">${ic('plus')}New session on ${esc(h.name)}</button>
+    <button class="mi" data-pact="term">${ic('term')}Terminal on ${esc(h.name)}</button>
+    ${h.local ? '' : `<div class="msep"></div><button class="mi danger" data-pact="rm">${ic('x')}Remove host</button>`}`, 'left', async b => {
+    closePop();
+    const a = b.dataset.pact;
+    if (a === 'new') newSession('', id);
+    if (a === 'term') { const t = await openShell(id); if (t) showIn({ k: 'term', id: t.id }); }
+    if (a === 'rm') { await api.delHost(id).catch(e => toast(errMsg(e), 'err')); poll(); }
+  });
+}
+
+// ================= actions =================
+async function openShell(host: string, cwd?: string): Promise<TermInfo | null> {
+  try {
+    const t = await api.newTerm({ host, kind: 'shell', cwd, cols: 120, rows: 32 });
+    S?.terms.push(t);
+    return t;
+  } catch (e) { toast('Could not open a terminal: ' + errMsg(e), 'err'); return null; }
+}
+async function sessionAction(host: string, id: string, verb: 'stop' | 'respawn' | 'rm') {
+  try { await api.action(host, id, verb); toast({ stop: 'Stopped', respawn: 'Respawned', rm: 'Removed' }[verb] + ' ' + esc(findSession(host, id)?.name ?? id)); }
+  catch (e) { toast(errMsg(e), 'err'); }
+  poll();
+}
+
+// ================= modals =================
+function openVeil(html: string) { const v = $('#veil')!; v.innerHTML = html; v.classList.add('show'); }
+const closeVeil = () => { const v = $('#veil')!; v.classList.remove('show'); v.innerHTML = ''; };
+
+function newSession(prompt = '', hostId?: string) {
+  const f = focusedSession();
+  const hostsList = S?.hosts ?? [];
+  let host = hostId || (f && hostOf(f.host)?.reachable ? f.host : 'local');
+  let rc = S?.settings.remoteControlDefault ?? true;
+  const recent = [...new Set(allSessions().filter(s => s.host === host).map(s => s.cwd))].slice(0, 8);
+  openVeil(`<div class="modal" role="dialog">
+    <header><h2>New session</h2><p>Starts Claude Code in the background on the host you pick, then attaches it here.</p></header>
+    <div class="mb">
+      <div class="field"><label>Host</label><div class="hostpick">${hostsList.map(h => `<button data-h="${esc(h.id)}" class="${h.id === host ? 'on' : ''}" ${h.reachable && !h.noClaude ? '' : 'disabled'}>${ic(h.local ? 'laptop' : 'server', 'sm')}<b>${esc(h.name)}</b><small>${h.reachable ? (h.noClaude ? 'no claude' : h.local ? 'local' : h.latencyMs + ' ms') : 'offline'}</small></button>`).join('')}</div></div>
+      <div class="two"><div class="field"><label>Folder</label><input class="input" id="nsDir" value="${esc(f?.cwd || recent[0] || '~')}" list="nsDirs"><datalist id="nsDirs">${recent.map(d => `<option value="${esc(d)}">`).join('')}</datalist></div>
+      <div class="field"><label>Name</label><input class="input" id="nsName" placeholder="optional"></div></div>
+      <div class="two"><div class="field"><label>Model</label><select class="input" id="nsModel"><option value="">Default</option><option value="opus">Opus</option><option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="fable">Fable</option></select></div>
+      <div class="field"><label>Permission mode</label><select class="input" id="nsPerm"><option value="">Default</option><option value="auto">Auto</option><option value="acceptEdits">Accept edits</option><option value="plan">Plan</option><option value="manual">Manual</option></select></div></div>
+      <div class="toggle"><div class="t"><b>${ic('rc', 'sm')} Remote Control</b><small>Reach this session from claude.ai and the Claude app. Default set in Settings.</small></div><button class="sw ${rc ? 'on' : ''}" id="nsRc" aria-label="Remote Control"></button></div>
+      <div class="field"><label>First prompt</label><textarea class="input" id="nsPrompt" placeholder="Optional. Paste from Promptpad, or leave empty to start idle.">${esc(prompt)}</textarea>
+      <div class="hint">Runs <code>claude --bg</code> on the host, then <code>claude attach</code> in a pane.</div></div>
+      <div class="err" id="nsErr"></div>
+    </div>
+    <footer><span class="sp">Ctrl+Enter to start · Esc to cancel</span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="nsGo">${ic('plus', 'sm')} Start session</button></footer></div>`);
+  $$<HTMLButtonElement>('#veil .hostpick button').forEach(b => b.onclick = () => {
+    host = b.dataset.h!;
+    $$('#veil .hostpick button').forEach(x => x.classList.toggle('on', x === b));
+  });
+  $('#nsRc')!.onclick = () => { rc = !rc; $('#nsRc')!.classList.toggle('on', rc); };
+  ($('#veil [data-close]') as HTMLElement).onclick = closeVeil;
+  const go = async () => {
+    const btn = $<HTMLButtonElement>('#nsGo')!;
+    btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Starting…';
+    const val = (s: string) => ($(s) as HTMLInputElement).value.trim();
+    const req = { host, cwd: val('#nsDir'), name: val('#nsName'), model: val('#nsModel'), permissionMode: val('#nsPerm'), remoteControl: rc, prompt: val('#nsPrompt') };
+    try {
+      const r = await api.newSession(req);
+      pending.set(host + '|' + r.id, Date.now());
+      closeVeil();
+      showIn({ k: 'session', host, id: r.id });
+      toast(`Started ${esc(req.name || r.id)} on ${esc(hostOf(host)?.name)}${rc ? ' · Remote Control on' : ''}`);
+      poll();
+    } catch (e) {
+      if (!$('#nsErr')) return;
+      $('#nsErr')!.textContent = (e as Error).message;
+      btn.disabled = false; btn.innerHTML = `${ic('plus', 'sm')} Start session`;
+    }
+  };
+  $('#nsGo')!.onclick = go;
+  $('#veil .modal')!.addEventListener('keydown', e => { if ((e as KeyboardEvent).key === 'Enter' && (e as KeyboardEvent).ctrlKey) go(); });
+  setTimeout(() => ($('#nsName') as HTMLInputElement)?.focus(), 30);
+}
+async function addHost() {
+  const known = new Set((S?.hosts ?? []).map(h => h.ssh));
+  openVeil(`<div class="modal"><header><h2>Add SSH host</h2><p>Uses your OpenSSH config and keys, like VS Code Remote-SSH. Nothing is installed on the host; it needs Claude Code (and hivewire, later) on its PATH.</p></header>
+    <div class="mb"><div class="field"><label>From ~/.ssh/config</label><div class="sshlist" id="sshl"><label><span class="spinner"></span> Reading…</label></div></div>
+    <div class="field"><label>Or connect to</label><input class="input" id="hDest" placeholder="user@host or user@host:port"></div>
+    <div class="err" id="hErr"></div></div>
+    <footer><span class="sp">Key-based login works best; swarmroom polls with ssh BatchMode.</span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="hgo">${ic('plug', 'sm')} Add host</button></footer></div>`);
+  ($('#veil [data-close]') as HTMLElement).onclick = closeVeil;
+  try {
+    const list = await api.sshConfig();
+    $('#sshl')!.innerHTML = list.length ? list.map(n => `<label><input type="radio" name="hh" value="${esc(n)}" ${known.has(n) ? 'disabled' : ''}>${ic('server', 'sm')}<b>${esc(n)}</b><small>${known.has(n) ? 'added' : ''}</small></label>`).join('') : '<label>No hosts in ~/.ssh/config</label>';
+  } catch { $('#sshl')!.innerHTML = '<label>Could not read ~/.ssh/config</label>'; }
+  $('#hgo')!.onclick = async () => {
+    const pick = ($('#veil input[name=hh]:checked') as HTMLInputElement | null)?.value;
+    const dest = ($('#hDest') as HTMLInputElement).value.trim() || pick;
+    if (!dest) { $('#hErr')!.textContent = 'Pick a host or type one.'; return; }
+    try { await api.addHost(dest); closeVeil(); toast(`Added ${esc(dest)} · checking it now`); poll(); }
+    catch (e) { $('#hErr')!.textContent = (e as Error).message; }
+  };
+}
+function settings() {
+  const rc = S?.settings.remoteControlDefault ?? true;
+  openVeil(`<div class="modal"><header><h2>Settings</h2></header><div class="mb">
+    <div class="toggle"><div class="t"><b>${ic('rc', 'sm')} Remote Control for new sessions</b><small>Default on. Each new session can still opt out.</small></div><button class="sw ${rc ? 'on' : ''}" id="stRc"></button></div>
+    <div class="toggle"><div class="t"><b>${ic('hive', 'sm')} Hivewire</b><small>${S?.hivewire.running ? 'Running, started with swarmroom.' : esc(S?.hivewire.error || 'Not running.')}</small></div></div>
+    <div class="toggle"><div class="t"><b>${ic('pad', 'sm')} Promptpad</b><small>${S?.pad.version ? 'Version ' + esc(S.pad.version) + ', kept up to date from GitHub releases.' : esc(S?.pad.error || 'Downloading…')}</small></div></div>
+  </div><footer><button class="btn primary" data-close>Done</button></footer></div>`);
+  $('#stRc')!.onclick = async () => {
+    const on = !$('#stRc')!.classList.contains('on');
+    $('#stRc')!.classList.toggle('on', on);
+    await api.settings({ remoteControlDefault: on }).catch(e => toast(errMsg(e), 'err'));
+    poll();
+  };
+  ($('#veil [data-close]') as HTMLElement).onclick = closeVeil;
+}
+function palette() {
+  interface It { icon: string; t: string; sub: string; run: () => void }
+  const items: It[] = [
+    ...allSessions().map(s => ({ icon: `<span class="sdot ${s.ui}"></span>`, t: s.name, sub: `${hostOf(s.host)?.name} · ${LABEL[s.ui]}`, run: () => showIn({ k: 'session', host: s.host, id: s.id }) })),
+    { icon: ic('plus'), t: 'New session…', sub: '', run: () => newSession() },
+    { icon: ic('term'), t: 'New terminal', sub: 'this computer', run: async () => { const t = await openShell('local'); if (t) splitLeaf(focus, 'col', { k: 'term', id: t.id }); } },
+    { icon: ic('right'), t: 'Split right', sub: 'Ctrl \\', run: () => splitLeaf(focus, 'row', { k: 'empty' }) },
+    { icon: ic('down'), t: 'Split down', sub: 'Ctrl ⇧ \\', run: () => splitLeaf(focus, 'col', { k: 'empty' }) },
+    { icon: `<span style="color:var(--pad)">${ic('pad')}</span>`, t: 'Open Promptpad', sub: 'Alt P', run: () => { full = 'pad'; renderAll(); } },
+    { icon: `<span style="color:var(--hive)">${ic('hive')}</span>`, t: 'Open Hivewire', sub: 'Alt H', run: () => { full = 'hive'; renderAll(); } },
+    { icon: ic('server'), t: 'Add SSH host…', sub: '', run: addHost },
+    { icon: ic('sliders'), t: 'Settings', sub: '', run: settings },
+    { icon: ic(theme === 'dark' ? 'sun' : 'moon'), t: 'Toggle light / dark', sub: '', run: toggleTheme },
+  ];
+  openVeil(`<div class="palette"><div class="pin">${ic('search')}<input id="pq" placeholder="Search sessions and commands…"></div><div class="plist" id="pl"></div>
+    <div class="pfoot"><span>↑↓ navigate</span><span>Enter open</span><span>Esc close</span></div></div>`);
+  let hl = 0, shown = items;
+  const draw = () => { $('#pl')!.innerHTML = shown.map((x, i) => `<button class="mi ${i === hl ? 'hl' : ''}" data-i="${i}">${x.icon}<span>${esc(x.t)}</span><small>${esc(x.sub)}</small></button>`).join('') || '<div class="mlabel">No matches</div>'; };
+  draw();
+  const q = $('#pq') as HTMLInputElement;
+  q.focus();
+  q.oninput = () => { const v = q.value.toLowerCase(); shown = items.filter(x => (x.t + ' ' + x.sub).toLowerCase().includes(v)); hl = 0; draw(); };
+  q.onkeydown = e => {
+    if (e.key === 'ArrowDown') { hl = Math.min(hl + 1, shown.length - 1); draw(); e.preventDefault(); }
+    if (e.key === 'ArrowUp') { hl = Math.max(hl - 1, 0); draw(); e.preventDefault(); }
+    if (e.key === 'Enter' && shown[hl]) { closeVeil(); shown[hl].run(); }
+  };
+  $('#pl')!.onclick = e => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-i]'); if (b) { closeVeil(); shown[+b.dataset.i!].run(); } };
+}
+function toggleTheme() {
+  theme = theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = theme;
+  ls.set('swarmroom.theme', theme);
+  for (const b of bodies.values()) b.tv?.setTheme(theme === 'light');
+  renderSide();
+}
+
+// ================= events =================
+document.addEventListener('click', async e => {
+  const target = e.target as HTMLElement;
+  if (!target.closest('#pop') && !target.closest('[data-act="splitmenu"],[data-act="smenu"],[data-act="hmenu"]')) closePop();
+  if (target.id === 'veil') return closeVeil();
+  const pane = target.closest<HTMLElement>('.pane');
+  if (pane && !target.closest('[data-act="close"]')) setFocus(pane.dataset.leaf!);
+  const t = target.closest<HTMLElement>('[data-act]');
+  if (!t) return;
+  const a = t.dataset.act!, id = t.dataset.id!, host = t.dataset.host!;
+  if (t.tagName === 'A') e.preventDefault();
+  if (t.closest('#side') && !['drawer', 'togglehost', 'smenu', 'hmenu', 'theme'].includes(a)) document.body.classList.remove('drawer');
+  switch (a) {
+    case 'open': if (target.closest('[data-act="side"],[data-act="smenu"]')) return; showIn({ k: 'session', host, id }); break;
+    case 'side': e.stopPropagation(); showIn({ k: 'session', host, id }, 'right'); break;
+    case 'smenu': e.stopPropagation(); sessionMenu(t, host, id); break;
+    case 'hmenu': e.stopPropagation(); hostMenu(t, id); break;
+    case 'openterm': if (target.closest('[data-act="sideterm"],[data-act="killterm"]')) return; showIn({ k: 'term', id }); break;
+    case 'sideterm': showIn({ k: 'term', id }, 'right'); break;
+    case 'killterm': await api.killTerm(id).catch(() => {}); poll(); break;
+    case 'togglehost': {
+      if (target.closest('[data-act="newsession"],[data-act="hmenu"]')) return;
+      if (closedHosts.has(id)) closedHosts.delete(id); else closedHosts.add(id);
+      ls.set('swarmroom.closedHosts', JSON.stringify([...closedHosts])); renderSide(); break;
+    }
+    case 'newsession': e.stopPropagation(); newSession('', host); break;
+    case 'newterm': { const f = focusedSession(); const tt = await openShell(f?.host ?? 'local', f?.cwd); if (tt) splitLeaf(focus, 'col', { k: 'term', id: tt.id }); break; }
+    case 'cwdterm': { const s = findSession(host, id); const tt = await openShell(host, s?.cwd); if (tt) splitLeaf(focus, 'col', { k: 'term', id: tt.id }); break; }
+    case 'loginterm': { const tt = await openShell(host); if (tt) { splitLeaf(focus, 'col', { k: 'term', id: tt.id }); toast('Run: claude auth login'); } break; }
+    case 'hivefor': splitLeaf(focus, 'row', { k: 'hive', host, id }); break;
+    case 'addhost': addHost(); break;
+    case 'settings': settings(); break;
+    case 'palette': palette(); break;
+    case 'theme': toggleTheme(); break;
+    case 'drawer': document.body.classList.toggle('drawer'); break;
+    case 'full': full = full === t.dataset.app ? null : (t.dataset.app as 'pad' | 'hive'); renderAll(); break;
+    case 'exitfull': full = null; renderAll(); break;
+    case 'pinfull': { const k = full!; full = null; splitLeaf(focus, 'row', k === 'pad' ? { k: 'pad' } : { k: 'hive' }); break; }
+    case 'splitmenu': splitMenu(t, t.dataset.leaf!); break;
+    case 'split': splitLeaf(t.dataset.leaf!, t.dataset.dir as 'row' | 'col', { k: 'empty' }); break;
+    case 'max': maxed = maxed ? null : t.dataset.leaf!; focus = t.dataset.leaf!; renderAll(); break;
+    case 'close': closeLeaf(t.dataset.leaf!); break;
+    case 'hiveside': {
+      const s = focusedSession();
+      const v: View = s ? { k: 'hive', host: s.host, id: s.id } : { k: 'hive' };
+      const ex = leaves().find(l => sameView(l.v, v));
+      if (ex) { focus = ex.id; renderAll(); } else splitLeaf(focus, 'row', v);
+      break;
+    }
+    case 'padside': { const ex = leaves().find(l => l.v.k === 'pad'); if (ex) { focus = ex.id; renderAll(); } else splitLeaf(focus, 'row', { k: 'pad' }); break; }
+    case 'fill': {
+      const l = findLeaf(t.dataset.leaf!)!;
+      const k = t.dataset.k;
+      const from = l.v.k === 'empty' ? l.v.from : undefined;
+      if (k === 'term') {
+        const s = from ? findSession(from.host, from.id) : null;
+        const tt = await openShell(s?.host ?? 'local', s?.cwd);
+        if (!tt) return;
+        l.v = { k: 'term', id: tt.id };
+      } else if (k === 'pad') l.v = { k: 'pad' };
+      else l.v = host && id ? { k: 'hive', host, id } : { k: 'hive' };
+      focus = l.id; renderAll(); focusBody(l.id); break;
+    }
+    case 'fillsess': { const l = findLeaf(t.dataset.leaf!)!; l.v = { k: 'session', host, id }; focus = l.id; renderAll(); focusBody(l.id); break; }
+    case 'emptyhere': { const l = findLeaf(t.dataset.leaf!)!; l.v = { k: 'empty' }; renderAll(); break; }
+    case 'reattach': { const l = findLeaf(t.dataset.leaf!); if (l) { bodies.get(l.id)?.dispose(); bodies.delete(l.id); renderStage(); } break; }
+    case 'sact': sessionAction(host, id, t.dataset.verb as 'stop' | 'respawn' | 'rm'); break;
+  }
+});
+const isAppKey = (e: KeyboardEvent) =>
+  (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'k') ||
+  (e.ctrlKey && (e.key === '\\' || e.key === '|' || e.code === 'Backslash')) ||
+  (e.altKey && !e.ctrlKey && (e.code === 'KeyP' || e.code === 'KeyH'));
+setAppKeys(e => e.type === 'keydown' && isAppKey(e));
+document.addEventListener('keydown', e => {
+  if (isAppKey(e)) {
+    e.preventDefault();
+    if (e.key.toLowerCase() === 'k') return palette();
+    if (e.code === 'KeyP') { full = full === 'pad' ? null : 'pad'; return renderAll(); }
+    if (e.code === 'KeyH') { full = full === 'hive' ? null : 'hive'; return renderAll(); }
+    return splitLeaf(focus, e.shiftKey ? 'col' : 'row', { k: 'empty' });
+  }
+  if (e.key === 'Escape') {
+    if ($('#veil')!.classList.contains('show')) closeVeil();
+    else if ($('#pop')!.classList.contains('show')) closePop();
+    else if (full && !(e.target as HTMLElement).closest('.xt')) { full = null; renderAll(); }
+  }
+});
+document.addEventListener('mousedown', e => {
+  const g = (e.target as HTMLElement).closest<HTMLElement>('[data-gutter]');
+  if (!g) return;
+  e.preventDefault();
+  const find = (n: Node): Split | null => n.t !== 'split' ? null : n.id === g.dataset.gutter ? n : find(n.a) || find(n.b);
+  const node = find(layout);
+  if (!node) return;
+  const box = g.parentElement!, r = box.getBoundingClientRect(), row = node.dir === 'row';
+  const [ca, , cb] = [...box.children] as HTMLElement[];
+  g.classList.add('drag');
+  document.body.classList.add('dragging');
+  const move = (ev: MouseEvent) => {
+    let x = row ? (ev.clientX - r.left) / r.width : (ev.clientY - r.top) / r.height;
+    x = Math.max(0.12, Math.min(0.88, x));
+    node.ratio = x; ca.style.flex = `${x} 1 0`; cb.style.flex = `${1 - x} 1 0`;
+  };
+  const up = () => { g.classList.remove('drag'); document.body.classList.remove('dragging'); removeEventListener('mousemove', move); removeEventListener('mouseup', up); save(); };
+  addEventListener('mousemove', move); addEventListener('mouseup', up);
+});
+
+// ================= polling =================
+let polling = false;
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    const first = !S;
+    S = await api.state();
+    for (const [k, t] of pending) if (Date.now() - t > 60000 || findSession(k.split('|')[0], k.split('|')[1])) pending.delete(k);
+    if (first) {
+      // a fresh install: show the most interesting session instead of an empty pane
+      if (layout.t === 'leaf' && layout.v.k === 'empty') {
+        const s = allSessions().find(x => x.kind === 'background' && x.running);
+        if (s) layout.v = { k: 'session', host: s.host, id: s.id };
+      }
+      renderAll();
+    } else {
+      renderSide(); renderTop(); renderStatus(); refreshPanes();
+    }
+  } catch { /* keep the last state; the status bar shows hosts */ }
+  finally { polling = false; }
+}
+
+document.documentElement.dataset.theme = theme;
+renderAll();
+poll();
+setInterval(poll, 2000);

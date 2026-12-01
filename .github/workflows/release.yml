@@ -1,0 +1,50 @@
+name: release
+
+# Every push to main: test, build the web UI once, cross-compile the single
+# binary for each platform and publish a GitHub release (v0.0.<run number>).
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: v0.0.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build web UI
+        run: cd web && npm ci && npm run build
+      - name: Test
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Cross-compile
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/arm64; do
+            export GOOS="${target%/*}" GOARCH="${target#*/}"
+            ext=""
+            if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
+            make go VERSION="${VERSION}" BINARY="dist/swarmroom-${GOOS}-${GOARCH}${ext}"
+          done
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VERSION }}
+          name: ${{ env.VERSION }}
+          files: dist/*
+          generate_release_notes: true

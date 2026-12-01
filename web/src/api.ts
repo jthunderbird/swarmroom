@@ -1,0 +1,45 @@
+// Client for swarmroom's HTTP API.
+
+export interface Session {
+  host: string; id: string; sessionId: string; name: string; cwd: string;
+  kind: 'background' | 'interactive' | string; status: string; state: string; waitingFor?: string;
+  pid: number; startedAt: number; rc: boolean; running: boolean;
+  ui: 'working' | 'waiting' | 'idle' | 'stale' | 'failed' | 'loggedout' | 'offline';
+}
+export interface HostState {
+  id: string; name: string; ssh?: string; local: boolean; polled: boolean;
+  reachable: boolean; error?: string; noClaude?: boolean; loggedIn: boolean; version?: string; latencyMs: number;
+  sessions: Session[];
+}
+export interface TermInfo { id: string; host: string; kind: 'shell' | 'attach'; session?: string; title: string; cwd?: string; alive: boolean; started: string; viewers: number }
+export interface State {
+  version: string; hosts: HostState[]; terms: TermInfo[];
+  hivewire: { running: boolean; binary?: string; port?: number; error?: string };
+  pad: { version?: string; error?: string };
+  settings: { remoteControlDefault: boolean };
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const r = await fetch(path, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((j as { error?: string }).error || `${r.status} ${r.statusText}`);
+  return j as T;
+}
+
+export const api = {
+  state: () => call<State>('GET', '/api/state'),
+  newSession: (b: { host: string; cwd: string; name: string; model: string; permissionMode: string; remoteControl: boolean; prompt: string }) =>
+    call<{ id: string }>('POST', '/api/sessions', b),
+  action: (host: string, id: string, verb: 'stop' | 'respawn' | 'rm') => call('POST', '/api/sessions/action', { host, id, verb }),
+  newTerm: (b: { host: string; kind: 'shell' | 'attach'; cwd?: string; session?: string; cols?: number; rows?: number }) =>
+    call<TermInfo>('POST', '/api/terms', b),
+  killTerm: (id: string) => call('DELETE', '/api/terms?id=' + encodeURIComponent(id)),
+  sshConfig: () => call<string[]>('GET', '/api/hosts/ssh-config'),
+  addHost: (ssh: string, name = '') => call<{ id: string }>('POST', '/api/hosts', { ssh, name }),
+  delHost: (id: string) => call('DELETE', '/api/hosts?id=' + encodeURIComponent(id)),
+  settings: (b: { remoteControlDefault?: boolean }) => call('PUT', '/api/settings', b),
+};
