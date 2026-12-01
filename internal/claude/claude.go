@@ -51,14 +51,15 @@ func (s Session) Attachable() bool { return s.Kind == "background" }
 
 // Snapshot is the state of one host.
 type Snapshot struct {
-	Reachable bool      `json:"reachable"`
-	Error     string    `json:"error,omitempty"`
-	NoClaude  bool      `json:"noClaude,omitempty"`
-	LoggedIn  bool      `json:"loggedIn"`
-	Version   string    `json:"version,omitempty"`
-	Latency   int64     `json:"latencyMs"`
-	Sessions  []Session `json:"sessions"`
-	At        time.Time `json:"at"`
+	Reachable bool              `json:"reachable"`
+	Error     string            `json:"error,omitempty"`
+	NoClaude  bool              `json:"noClaude,omitempty"`
+	LoggedIn  bool              `json:"loggedIn"`
+	Version   string            `json:"version,omitempty"`
+	Latency   int64             `json:"latencyMs"`
+	Sessions  []Session         `json:"sessions"`
+	Titles    map[string]string `json:"-"`
+	At        time.Time         `json:"at"`
 }
 
 type agentRow struct {
@@ -82,16 +83,28 @@ type sessionFile struct {
 
 const probeScript = `command -v claude >/dev/null 2>&1 || { echo "@@NOCLAUDE@@"; exit 0; }
 echo "@@ACTIVE@@"; claude agents --json 2>/dev/null
-echo "@@AGENTS@@"; claude agents --json --all 2>/dev/null
+all=$(claude agents --json --all 2>/dev/null)
+echo "@@AGENTS@@"; printf '%s\n' "$all"
 echo "@@FILES@@"; for f in "$HOME"/.claude/sessions/*.json; do [ -f "$f" ] && cat "$f" && echo; done
 echo "@@AUTH@@"; claude auth status 2>/dev/null
 echo "@@VER@@"; claude --version 2>/dev/null
+if [ -n "${SR_TITLES:-}" ]; then
+  echo "@@TITLES@@"
+  for sid in $(printf '%s' "$all" | grep -o '"sessionId": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | sort -u); do
+    f=$(ls "$HOME"/.claude/projects/*/"$sid".jsonl 2>/dev/null | head -n 1)
+    [ -n "$f" ] || continue
+    t=$(tail -c 2000000 "$f" | grep -o '"type":"custom-title","customTitle":"\([^"\\]\|\\.\)*"' | tail -n 1)
+    [ -n "$t" ] || t=$(tail -c 2000000 "$f" | grep -o '"type":"ai-title","aiTitle":"\([^"\\]\|\\.\)*"' | tail -n 1)
+    [ -n "$t" ] && printf '%s {%s}\n' "$sid" "$t"
+  done
+fi
 echo "@@END@@"`
 
-// Probe reads the session state of h.
-func Probe(ctx context.Context, h hosts.Host) Snapshot {
+// Probe reads the session state of h. With titles it also reads each session's title from
+// its transcript (the name you see in /resume); otherwise known holds the last titles read.
+func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]string) Snapshot {
 	start := time.Now()
-	snap := Snapshot{At: start}
+	snap := Snapshot{At: start, Titles: known}
 	var active, agents, files, auth, ver []byte
 	if h.Local() {
 		bin := hosts.ClaudeBin()
@@ -107,8 +120,15 @@ func Probe(ctx context.Context, h hosts.Host) Snapshot {
 		files = readSessionFiles()
 		auth, _ = run(ctx, exec.CommandContext(ctx, bin, "auth", "status"))
 		ver, _ = run(ctx, exec.CommandContext(ctx, bin, "--version"))
+		if titles {
+			known = localTitles(agents)
+		}
 	} else {
-		out, err := run(ctx, h.Script(ctx, probeScript))
+		script := probeScript
+		if titles {
+			script = "SR_TITLES=1\n" + script
+		}
+		out, err := run(ctx, h.Script(ctx, script))
 		if !bytes.Contains(out, []byte("@@END@@")) && !bytes.Contains(out, []byte("@@NOCLAUDE@@")) {
 			snap.Error = strings.TrimSpace(firstLine(string(out)))
 			if snap.Error == "" && err != nil {
@@ -121,12 +141,21 @@ func Probe(ctx context.Context, h hosts.Host) Snapshot {
 			return snap
 		}
 		active, agents, files, auth, ver = section(out, "ACTIVE"), section(out, "AGENTS"), section(out, "FILES"), section(out, "AUTH"), section(out, "VER")
+		if titles {
+			known = parseTitleLines(section(out, "TITLES"))
+		}
 	}
+	snap.Titles = known
 	snap.Reachable = true
 	snap.Latency = time.Since(start).Milliseconds()
 	snap.LoggedIn = parseLoggedIn(auth)
 	snap.Version = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(string(ver)), "(Claude Code)"))
 	snap.Sessions = Merge(h.ID, active, agents, files, snap.LoggedIn)
+	for i := range snap.Sessions {
+		if t := known[snap.Sessions[i].SessionID]; t != "" {
+			snap.Sessions[i].Name = t
+		}
+	}
 	return snap
 }
 
@@ -136,6 +165,7 @@ func isNotFound(err error) bool {
 }
 
 func run(ctx context.Context, c *exec.Cmd) ([]byte, error) {
+	hosts.NoWindow(c)
 	var out bytes.Buffer
 	c.Stdout = &out
 	c.Stderr = &out
@@ -283,16 +313,21 @@ type NewSession struct {
 	PermissionMode string `json:"permissionMode"`
 	RemoteControl  bool   `json:"remoteControl"`
 	Prompt         string `json:"prompt"`
+	// Resume continues an existing conversation (by session id) instead of starting a new one.
+	Resume string `json:"resume,omitempty"`
 }
 
 var safeWord = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]*$`)
 
 // Args returns the claude arguments for n.
 func (n NewSession) Args() ([]string, error) {
-	if !safeWord.MatchString(n.Model) || !safeWord.MatchString(n.PermissionMode) {
+	if !safeWord.MatchString(n.Model) || !safeWord.MatchString(n.PermissionMode) || !safeWord.MatchString(n.Resume) {
 		return nil, fmt.Errorf("bad model or permission mode")
 	}
 	a := []string{"--bg"}
+	if n.Resume != "" {
+		a = append(a, "--resume", n.Resume)
+	}
 	if n.Name != "" {
 		a = append(a, "--name", n.Name)
 	}
@@ -344,6 +379,50 @@ func Start(ctx context.Context, h hosts.Host, n NewSession) (string, error) {
 		msg = err.Error()
 	}
 	return "", errors.New(msg)
+}
+
+// TakeOver moves a session that runs interactively in some other terminal into the background,
+// so swarmroom can attach it: end that process (SIGTERM; the conversation is on disk), wait for
+// it to exit, then `claude --bg --resume <session id>` with the same name and Remote Control.
+// The other terminal returns to its shell prompt. Returns the new background id.
+func TakeOver(ctx context.Context, h hosts.Host, s Session) (string, error) {
+	if s.Kind == "background" {
+		return s.ID, nil
+	}
+	if s.PID <= 0 || s.SessionID == "" {
+		return "", fmt.Errorf("session has no process to take over")
+	}
+	// A session with no messages has no transcript yet, so there is nothing to resume:
+	// start a fresh background session in its place.
+	resume := s.SessionID
+	if !hasTranscript(ctx, h, s.SessionID) {
+		resume = ""
+	}
+	if h.Local() {
+		if err := endProcess(ctx, s.PID); err != nil {
+			return "", err
+		}
+	} else {
+		pid := fmt.Sprint(s.PID)
+		script := "kill " + pid + " 2>/dev/null; i=0; while kill -0 " + pid + " 2>/dev/null && [ $i -lt 30 ]; do sleep 0.5; i=$((i+1)); done; kill -0 " + pid + " 2>/dev/null && kill -9 " + pid + "; true"
+		if out, err := run(ctx, h.Script(ctx, script)); err != nil {
+			return "", fmt.Errorf("end session: %s", strings.TrimSpace(firstLine(string(out))))
+		}
+	}
+	return Start(ctx, h, NewSession{Cwd: s.Cwd, Name: s.Name, RemoteControl: s.RC, Resume: resume})
+}
+
+func hasTranscript(ctx context.Context, h hosts.Host, sid string) bool {
+	if !safeWord.MatchString(sid) {
+		return false
+	}
+	if h.Local() {
+		home, _ := os.UserHomeDir()
+		m, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", sid+".jsonl"))
+		return len(m) > 0
+	}
+	out, _ := run(ctx, h.Script(ctx, `ls "$HOME"/.claude/projects/*/`+hosts.Quote(sid+".jsonl")+` >/dev/null 2>&1 && echo yes`))
+	return strings.Contains(string(out), "yes")
 }
 
 // Action runs `claude <verb> <id>` on h (stop, respawn, rm).

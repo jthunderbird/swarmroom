@@ -3,7 +3,6 @@ package server
 
 import (
 	"context"
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -38,14 +37,16 @@ type Server struct {
 	hive  *hive.Hive
 	pad   *pad.Pad
 
-	mu    sync.Mutex
-	snaps map[string]claude.Snapshot
-	kick  chan struct{}
+	mu        sync.Mutex
+	snaps     map[string]claude.Snapshot
+	titlesAt  map[string]time.Time
+	takeovers map[string]bool // host|sessionId being taken over
+	kick      chan struct{}
 }
 
 // New builds a server and starts polling hosts.
 func New(cfg *config.Store, h *hive.Hive, p *pad.Pad) *Server {
-	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, kick: make(chan struct{}, 1)}
+	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, takeovers: map[string]bool{}, kick: make(chan struct{}, 1)}
 	go s.pollLoop()
 	return s
 }
@@ -70,10 +71,19 @@ func (s *Server) pollLoop() {
 			busy[h.ID] = true
 			mu.Unlock()
 			go func(h hosts.Host) {
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				snap := claude.Probe(ctx, h)
+				// Titles are read from transcripts: always cheap locally (cached by file size),
+				// every 20 s over ssh.
+				s.mu.Lock()
+				prev := s.snaps[h.ID].Titles
+				titles := h.Local() || prev == nil || time.Since(s.titlesAt[h.ID]) > 20*time.Second
+				s.mu.Unlock()
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				snap := claude.Probe(ctx, h, titles, prev)
 				cancel()
 				s.mu.Lock()
+				if titles && snap.Reachable {
+					s.titlesAt[h.ID] = time.Now()
+				}
 				if !snap.Reachable {
 					// keep the last known sessions, marked offline
 					prev := s.snaps[h.ID]
@@ -114,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/state", s.state)
 	mux.HandleFunc("POST /api/sessions", s.newSession)
 	mux.HandleFunc("POST /api/sessions/action", s.sessionAction)
+	mux.HandleFunc("POST /api/sessions/takeover", s.takeOver)
 	mux.HandleFunc("POST /api/terms", s.newTerm)
 	mux.HandleFunc("DELETE /api/terms", s.killTerm)
 	mux.HandleFunc("GET /api/ws", s.ws)
@@ -131,32 +142,22 @@ func (s *Server) Handler() http.Handler {
 		}
 		files.ServeHTTP(w, r)
 	}))
-	return s.auth(mux)
+	return open(mux)
 }
 
-const cookie = "swarmroom_token"
-
-// auth requires the token (from ?token= once, then a cookie) on every request.
-func (s *Server) auth(next http.Handler) http.Handler {
+// open allows any origin. swarmroom has no login yet (a login page is planned); it is meant
+// to be opened from other machines, so access is controlled by who can reach the port.
+func open(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		want := []byte(s.cfg.Get().Token)
-		if t := r.URL.Query().Get("token"); t != "" {
-			if subtle.ConstantTimeCompare([]byte(t), want) == 1 {
-				http.SetCookie(w, &http.Cookie{Name: cookie, Value: t, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 400 * 24 * 3600})
-				q := r.URL.Query()
-				q.Del("token")
-				r.URL.RawQuery = q.Encode()
-				http.Redirect(w, r, r.URL.String(), http.StatusSeeOther)
-				return
-			}
-		}
-		if c, err := r.Cookie(cookie); err == nil && subtle.ConstantTimeCompare([]byte(c.Value), want) == 1 {
-			next.ServeHTTP(w, r)
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Headers", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("X-Swarmroom", Version)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`<body style="font:14px system-ui;background:#0b0e13;color:#aab;padding:40px"><h3 style="color:#e8eaef">swarmroom</h3>Open the link swarmroom printed when it started (it ends in <code>?token=…</code>).</body>`))
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -262,6 +263,55 @@ func (s *Server) sessionAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
+func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Host, SessionID string }
+	if err := decode(r, &req); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	h, ok := s.host(req.Host)
+	if !ok {
+		fail(w, 404, errors.New("unknown host"))
+		return
+	}
+	key := req.Host + "|" + req.SessionID
+	s.mu.Lock()
+	var sess *claude.Session
+	for _, x := range s.snaps[h.ID].Sessions {
+		if x.SessionID == req.SessionID {
+			x := x
+			sess = &x
+		}
+	}
+	busy := s.takeovers[key]
+	if sess != nil && !busy {
+		s.takeovers[key] = true
+	}
+	s.mu.Unlock()
+	if sess == nil {
+		fail(w, 404, errors.New("session not found"))
+		return
+	}
+	if busy {
+		fail(w, 409, errors.New("already taking this session over"))
+		return
+	}
+	defer func() { s.mu.Lock(); delete(s.takeovers, key); s.mu.Unlock() }()
+	if sess.Kind != "background" && sess.Status == "busy" {
+		fail(w, 409, errors.New("the session is in the middle of a turn"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	id, err := claude.TakeOver(ctx, h, *sess)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	s.poke()
+	writeJSON(w, map[string]string{"id": id})
+}
+
 func (s *Server) newTerm(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Host, Kind, Cwd, Session string
@@ -315,7 +365,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such terminal", 404)
 		return
 	}
-	c, err := websocket.Accept(w, r, nil)
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true}) // any origin, like the API
 	if err != nil {
 		return
 	}

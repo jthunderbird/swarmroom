@@ -15,23 +15,29 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"strings"
+	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/jthunderbird/swarmroom/internal/config"
 	"github.com/jthunderbird/swarmroom/internal/hive"
+	"github.com/jthunderbird/swarmroom/internal/hosts"
 	"github.com/jthunderbird/swarmroom/internal/pad"
 	"github.com/jthunderbird/swarmroom/internal/server"
 )
 
 var version = "dev"
 
+// app is the running swarmroom, shared with the platform shells (tray on Windows).
+type app struct {
+	url  string
+	stop func()
+}
+
 func main() {
-	listen := flag.String("listen", "127.0.0.1:7878", "address to serve the UI on (use 0.0.0.0:7878 to reach it from other devices; the token is always required)")
-	open := flag.Bool("open", true, "open the UI in an app window (Chrome/Edge) or the default browser")
-	hivePath := flag.String("hivewire", "", "path to the hivewire binary (default: PATH, then next to swarmroom)")
-	noHive := flag.Bool("no-hivewire", false, "do not start hivewire")
+	listen := flag.String("listen", "0.0.0.0:7878", "address to serve the UI on; if the port is taken the next free one is used")
+	open := flag.Bool("open", true, "open the UI in an app window (Edge/Chrome) or the default browser")
+	noHive := flag.Bool("no-hivewire", false, "do not run the built-in hivewire")
 	cfgPath := flag.String("config", filepath.Join(config.Dir(), "config.json"), "settings file")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -40,55 +46,110 @@ func main() {
 		return
 	}
 	server.Version = version
+	setupLogging()
+	forgetParentSession()
 
-	cfg, err := config.Load(*cfgPath)
+	a, err := start(*listen, *noHive, *cfgPath)
 	if err != nil {
-		log.Fatalf("config: %v", err)
+		fatal(err)
 	}
-	var hv *hive.Hive
-	if *noHive {
-		hv = hive.Start("")
-	} else {
-		hv = hive.Start(hive.Find(*hivePath))
+	if *open {
+		openUI(a.url)
+	}
+	// On Windows this is the tray icon (blocks until Quit); elsewhere it waits for Ctrl+C.
+	runShell(a)
+	a.stop()
+}
+
+func start(listen string, noHive bool, cfgPath string) (*app, error) {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return nil, fmt.Errorf("settings %s: %w", cfgPath, err)
+	}
+	ln, err := listenFrom(listen)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	hv := hive.Disabled()
+	if !noHive {
+		hv = hive.Start(ctx)
 	}
 	if st := hv.Status(); st.Error != "" {
 		log.Printf("hivewire: %s", st.Error)
 	}
-	pd := pad.New(filepath.Join(config.CacheDir(), "promptpad"))
-
-	srv := server.New(cfg, hv, pd)
-	ln, err := net.Listen("tcp", *listen)
-	if err != nil {
-		log.Fatalf("listen %s: %v", *listen, err)
-	}
-	host := *listen
-	if h, p, err := net.SplitHostPort(*listen); err == nil && (h == "0.0.0.0" || h == "" || h == "::") {
-		host = net.JoinHostPort("localhost", p)
-	}
-	url := fmt.Sprintf("http://%s/?token=%s", host, cfg.Get().Token)
-	fmt.Printf("swarmroom %s\n  open: %s\n", version, url)
-	if !strings.HasPrefix(*listen, "127.") && !strings.HasPrefix(*listen, "localhost") {
-		fmt.Println("  note: reachable from other devices; anyone with the token can run commands as you")
-	}
-
+	srv := server.New(cfg, hv, pad.New())
 	hs := &http.Server{Handler: server.LogRequests(srv.Handler()), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
+			log.Printf("serve: %v", err)
 		}
 	}()
-	if *open {
-		openUI(url)
-	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	url := fmt.Sprintf("http://localhost:%d/", port)
+	log.Printf("swarmroom %s serving on %s (open %s; from other machines use this computer's address)", version, ln.Addr(), url)
+	fmt.Printf("swarmroom %s\n  open: %s\n  listening on %s; from other devices use http://<this machine>:%d/\n", version, url, ln.Addr(), port)
+	return &app{url: url, stop: func() {
+		sctx, c := context.WithTimeout(context.Background(), 3*time.Second)
+		defer c()
+		_ = hs.Shutdown(sctx)
+		srv.Close()
+		hv.Stop()
+		cancel()
+	}}, nil
+}
 
+// listenFrom binds addr, moving to the next port (up to 20 tries) when it is taken, for example
+// by another swarmroom or by an editor forwarding that port from a remote machine.
+func listenFrom(addr string) (net.Listener, error) {
+	host, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen address %q: %w", addr, err)
+	}
+	port, err := strconv.Atoi(p)
+	if err != nil {
+		return nil, fmt.Errorf("listen port %q: %w", p, err)
+	}
+	var first error
+	for i := 0; i < 20; i++ {
+		ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port+i)))
+		if err == nil {
+			if i > 0 {
+				log.Printf("port %d is in use; using %d", port, port+i)
+			}
+			return ln, nil
+		}
+		if first == nil {
+			first = err
+		}
+		if port == 0 {
+			break
+		}
+	}
+	return nil, fmt.Errorf("cannot listen on %s or the next 19 ports: %w", addr, first)
+}
+
+// forgetParentSession drops the variables Claude Code sets for the programs one session runs.
+// When swarmroom itself was started from inside a Claude Code session, every claude it starts
+// would otherwise think it is a child of that session (no transcript, not listed by
+// `claude agents`). Settings such as CLAUDE_CODE_USE_BEDROCK are kept.
+func forgetParentSession() {
+	for _, k := range []string{
+		"CLAUDECODE", "AI_AGENT", "CLAUDE_PID", "CLAUDE_EFFORT",
+		"CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_SSE_PORT",
+		"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_BRIDGE_SESSION_ID",
+		"CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_CHILD_NOTES_DIR",
+		"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+	} {
+		_ = os.Unsetenv(k)
+	}
+}
+
+// waitForSignal blocks until Ctrl+C or SIGTERM.
+func waitForSignal() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	<-sig
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_ = hs.Shutdown(ctx)
-	srv.Close()
-	hv.Stop()
 }
 
 // openUI prefers a chromeless app window (Edge or Chrome --app) and falls back to the default browser.
@@ -117,17 +178,26 @@ func openUI(url string) {
 	}
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {
-			if exec.Command(c, "--app="+url, "--new-window").Start() == nil {
+			cmd := exec.Command(c, "--app="+url, "--new-window")
+			hosts.NoWindow(cmd)
+			if cmd.Start() == nil {
 				return
 			}
 		}
 	}
+	openBrowser(url)
+}
+
+func openBrowser(url string) {
+	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
 	case "darwin":
-		_ = exec.Command("open", url).Start()
+		cmd = exec.Command("open", url)
 	default:
-		_ = exec.Command("xdg-open", url).Start()
+		cmd = exec.Command("xdg-open", url)
 	}
+	hosts.NoWindow(cmd)
+	_ = cmd.Start()
 }

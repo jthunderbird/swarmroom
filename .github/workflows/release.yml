@@ -1,7 +1,8 @@
 name: release
 
 # Every push to main: test, build the web UI once, cross-compile the single
-# binary for each platform and publish a GitHub release (v0.0.<run number>).
+# binary for each platform (promptpad and hivewire built in) and publish a
+# GitHub release (v0.0.<run number>). Windows builds are tray apps (no console).
 on:
   push:
     branches: [main]
@@ -27,6 +28,8 @@ jobs:
           cache: true
       - name: Build web UI
         run: cd web && npm ci && npm run build
+      - name: Bundle the latest promptpad
+        run: make promptpad
       - name: Test
         run: |
           go vet ./...

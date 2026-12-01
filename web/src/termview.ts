@@ -29,6 +29,8 @@ export class TermView {
   private ro: ResizeObserver;
   private closed = false;
   private retry = 0;
+  private opened = false;
+  private wantFocus = false;
   onExit: () => void = () => {};
 
   constructor(public id: string) {
@@ -47,7 +49,7 @@ export class TermView {
     this.term.onBinary(d => this.send(Uint8Array.from(d, c => c.charCodeAt(0))));
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(this.el);
-    requestAnimationFrame(() => { this.term.open(this.el); this.resize(); this.connect(); });
+    requestAnimationFrame(() => { this.term.open(this.el); this.opened = true; this.resize(); this.connect(); if (this.wantFocus) this.term.focus(); });
   }
 
   setTheme(light: boolean) { this.term.options.theme = light ? lightTheme : darkTheme; }
@@ -82,7 +84,7 @@ export class TermView {
     this.ws = ws;
   }
 
-  focus() { this.term.focus(); }
+  focus() { if (this.opened) this.term.focus(); else this.wantFocus = true; }
 
   dispose() {
     this.closed = true;

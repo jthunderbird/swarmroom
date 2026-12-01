@@ -3,8 +3,6 @@
 package config
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -18,8 +16,6 @@ type Config struct {
 	Hosts []hosts.Host `json:"hosts"`
 	// RemoteControlDefault is the starting value of the Remote Control switch for new sessions.
 	RemoteControlDefault bool `json:"remoteControlDefault"`
-	// Token protects the web UI; anyone with it can run commands as you.
-	Token string `json:"token"`
 }
 
 // Store is a Config plus where it lives.
@@ -57,14 +53,6 @@ func Load(path string) (*Store, error) {
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
-	}
-	if s.c.Token == "" {
-		t := make([]byte, 16)
-		_, _ = rand.Read(t)
-		s.c.Token = hex.EncodeToString(t)
-		if err := s.saveLocked(); err != nil {
-			return nil, err
-		}
 	}
 	return s, nil
 }

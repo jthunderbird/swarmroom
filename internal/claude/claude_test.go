@@ -29,7 +29,7 @@ const files = `{"pid":10,"sessionId":"e6ee6b6e-1111","bridgeSessionId":"session_
 func TestMerge(t *testing.T) {
 	got := Merge("local", []byte(active), []byte(agentsJSON), []byte(files), true)
 	type row struct {
-		ID, UI string
+		ID, UI      string
 		RC, Running bool
 	}
 	var rows []row

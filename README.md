@@ -1,71 +1,65 @@
 # swarmroom
 
-One window for all of your Claude Code sessions, on this computer and over SSH. You get real terminals, split panes, [promptpad](https://github.com/jthunderbird/promptpad) for the prompts you haven't sent yet, and [hivewire](https://github.com/jthunderbird/hivewire) for watching every subagent live.
+One window for all of your Claude Code sessions, on this computer and over SSH. You get real terminals and split panes. [promptpad](https://github.com/jthunderbird/promptpad) is there for the prompts you haven't sent yet, and [hivewire](https://github.com/jthunderbird/hivewire) for watching every subagent live. Both are built in: swarmroom is a single executable with nothing else to install.
 
 swarmroom doesn't replace Claude Code. It drives the `claude` CLI you already use, so sessions behave exactly as they do in a terminal. Claude Code's own supervisor keeps them running in the background, and they keep running when you close swarmroom.
 
 ## What it does
 
-- **Sessions on the left, grouped by host.** Each session shows a status dot (working, needs you, idle, stale, logged out, host offline) and a **Remote Control** pill. The pill shows whether the session is reachable from claude.ai and the Claude app.
-- **Real split panes**, like VS Code. Split any pane right or down, split the new panes again, drag the dividers to resize, and maximize one pane. The layout is remembered per browser.
-- **Attach to background sessions** in a pane. This runs `claude attach` in a real terminal (xterm.js on a pseudo-terminal, ConPTY on Windows).
+- **Every session, however it started.** The sidebar lists sessions by host under the names you know from `/resume`, such as "OBD2 support feasibility assessment". Each one has a status (working, needs you, idle, stale, logged out, host offline) and a **Remote Control** pill that shows whether it's reachable from claude.ai and the Claude app.
+- **Open any session in a pane.** Background sessions attach directly (`claude attach` in a real terminal). A session started in some other terminal is moved into swarmroom when you open it. swarmroom closes it there and resumes it in the background, with the same conversation, name and Remote Control. If it's in the middle of a turn, swarmroom waits for the turn to finish first.
+- **Real split panes**, like VS Code. Split any pane right or down, split those panes again, drag the dividers, and maximize one pane. Each browser remembers its own layout.
 - **Terminals** on any host, opened beside a session in the session's own folder.
-- **New session dialog.** Pick a host, folder, model, permission mode and first prompt. Remote Control is **on by default** (you can change this in Settings), and each session can opt out.
-- **Promptpad** is always one click away, at the top left (Alt+P). It opens full screen or as a split pane next to your sessions. swarmroom downloads the current promptpad web build from its GitHub releases and keeps it up to date.
-- **Hivewire** starts with swarmroom and sits right under Promptpad (Alt+H). It opens full screen or as a pane for the session you're in.
-- **Remote hosts over SSH** use your normal OpenSSH setup (`~/.ssh/config`, keys, agent), the same way VS Code Remote-SSH does. Nothing is installed on the remote host. It only needs `claude` on its PATH.
+- **New sessions.** Pick a host, folder, model, permission mode and first prompt. Remote Control is **on by default** (you can change that in Settings), and each session can opt out.
+- **Promptpad, built in.** It's at the top left (Alt+P). Open it full screen, or as a pane next to your sessions. It follows swarmroom's light or dark theme.
+- **Hivewire, built in.** It runs as soon as swarmroom starts and sits right under Promptpad (Alt+H). Open it full screen, or as a pane that shows only the subagents of the session you're in.
+- **Remote hosts over SSH** use your normal OpenSSH setup (`~/.ssh/config`, keys, agent), the same as VS Code Remote-SSH. Nothing is installed on the remote host. It only needs `claude` on its PATH.
 - **Phone friendly.** Below 768 px the sidebar becomes a drawer, and splits still work.
 
 ## Run it
 
-Download the binary for your platform from [Releases](https://github.com/jthunderbird/swarmroom/releases) and run it:
+Download the binary for your platform from [Releases](https://github.com/jthunderbird/swarmroom/releases).
 
-```sh
-./swarmroom
-```
+- **Windows:** double-click `swarmroom-windows-amd64.exe`. swarmroom runs in the system tray (Open, Open in browser, Quit) and opens its window. There's no console window. Errors pop up in a message box and are logged to `%AppData%\swarmroom\swarmroom.log`.
+- **Linux and macOS:** run `./swarmroom-linux-amd64` in a terminal. It keeps running until you press Ctrl+C.
 
-swarmroom prints a link with a token and opens it in a chromeless app window (Edge or Chrome `--app`), falling back to your default browser:
-
-```text
-swarmroom v0.0.1
-  open: http://127.0.0.1:7878/?token=3c5f…
-```
+swarmroom listens on **all network interfaces on port 7878**, so you can open `http://<that machine>:7878/` from any other device. If 7878 is taken, it uses the next free port and logs which one. This happens when another swarmroom is running, or when an editor like VS Code Remote-SSH forwards that port.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--listen` | `127.0.0.1:7878` | Address to serve on. Use `0.0.0.0:7878` to open it from your phone or another machine. |
-| `--open` | `true` | Open the app window on start. |
-| `--hivewire` | PATH, then next to swarmroom | Path to the hivewire binary. |
-| `--no-hivewire` | off | Don't start hivewire. |
-| `--config` | `~/.config/swarmroom/config.json` | Settings file: SSH hosts, the Remote Control default and the access token. |
+| `--listen` | `0.0.0.0:7878` | Address to serve on. Use `127.0.0.1:7878` to allow this computer only. |
+| `--open` | `true` | Open the app window on start (Edge or Chrome `--app`, else your browser). |
+| `--no-hivewire` | off | Don't run the built-in hivewire. |
+| `--config` | `~/.config/swarmroom/config.json` | Settings: SSH hosts and the Remote Control default. |
 
-Put `hivewire` next to `swarmroom` (or on your PATH) and it starts automatically. If it can't be found, swarmroom runs without it and the Hivewire button says so.
+### Access
 
-### Security
-
-Anyone who can reach swarmroom **and** has the token can run commands as you, on every host you added. The token is stored in the config file and required on every request. The cookie is HttpOnly and SameSite=Strict. swarmroom listens only on localhost unless you pass `--listen`. If you expose it beyond your LAN, put it behind HTTPS (for example a reverse proxy) and treat the token like a password.
+There is **no login yet**; a login page is planned. Anyone who can reach the port can use swarmroom, and that means running commands as you on every host you added. Keep it on networks you trust, or use `--listen 127.0.0.1:7878`. Before exposing it to the internet, put it behind a reverse proxy that requires a login.
 
 ## How it works
 
 | Need | Source |
 | --- | --- |
-| Session list and status | `claude agents --json` (running) and `claude agents --json --all` (also finished background sessions) |
+| Session list and status | `claude agents --json` (running sessions) and `claude agents --json --all` (also finished background ones) |
+| Session names | The last `custom-title` (`/rename`, `--name`) or `ai-title` line in the session's transcript, which is the same name `/resume` shows |
 | Remote Control on or off | `bridgeSessionId` in `~/.claude/sessions/<pid>.json`. This file is undocumented, so the check could break when Claude Code changes |
 | Logged out | `claude auth status` |
-| Open a session in a pane | `claude attach <id>` in a pseudo-terminal |
+| Open a session in a pane | `claude attach <id>` in a pseudo-terminal (ConPTY on Windows) |
+| Open a session started elsewhere | End that process (SIGTERM), then `claude --bg --resume <session id> --name … [--remote-control …]` |
 | New session | `claude --bg --name … [--remote-control …] -- "<prompt>"` |
 | Stop, respawn, remove | `claude stop`, `claude respawn`, `claude rm` |
-| Remote hosts | the same commands over `ssh` (ControlMaster keeps one connection per host on Linux and macOS) |
+| Remote hosts | The same commands over `ssh` (ControlMaster keeps one connection per host on Linux and macOS) |
+| Hivewire | [`github.com/jthunderbird/hivewire/service`](https://github.com/jthunderbird/hivewire), compiled in and served at `/hivewire/` |
+| Promptpad | The latest promptpad release's single-file web build, compiled in and served at `/promptpad/` |
 
-Interactive sessions you started in another terminal show up with their live status and Remote Control state, but they can't be attached. Type `/bg` in that terminal to hand the session over to the background supervisor, and then you can open it in swarmroom.
-
-Terminals live in the swarmroom process, not the browser, so a reload or a second device picks up where you left off. An attach pane that nobody is watching closes after a few minutes, and the session itself keeps running.
+Terminals live in the swarmroom process, not in the browser, so a reload or a second device picks up where you left off. An attach pane that nobody is watching closes after a few minutes, and the session itself keeps running.
 
 ## Build from source
 
-Needs Go 1.26+ and Node 22+.
+You need Go 1.26+ and Node 22+.
 
 ```sh
+make promptpad    # bundle the latest promptpad release into internal/pad/bundle
 make build        # web UI (web/ → internal/server/dist) + single binary ./swarmroom
 make test
 cd web && npm run dev   # UI dev server, proxying the API to a running swarmroom on :7878
@@ -73,14 +67,12 @@ cd web && npm run dev   # UI dev server, proxying the API to a running swarmroom
 
 Every push to `main` builds Linux, Windows and macOS binaries and publishes a release.
 
-## Status
+## Not done yet
 
-This is the first working version. What isn't done yet:
-
-- Hivewire shows all agents. The per-session pane passes `?session=<id>`, but hivewire doesn't filter on it yet.
-- Hivewire runs on this computer only. Remote hosts don't get their own hivewire tunneled back yet.
-- There is no "send this promptpad block to that session" button yet. Copy the prompt in promptpad and paste it into the session.
-- Remote Control can't be switched on or off for a session that is already running. In that session, type `/remote-control` instead.
+- Login page.
+- Hivewire shows agents from this computer only. Remote hosts don't get their own hivewire tunneled back yet.
+- There's no "send this promptpad block to that session" button yet. Copy the prompt in promptpad and paste it into the session.
+- Remote Control can't be switched on or off for a session that's already running. In that session, type `/remote-control` instead.
 - Android app: later, as a thin client of the same web UI.
 
 ## License

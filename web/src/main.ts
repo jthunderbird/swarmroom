@@ -35,7 +35,7 @@ let layout: Node = leaf({ k: 'empty' });
 let focus = layout.id;
 let maxed: string | null = null;
 let full: 'pad' | 'hive' | null = null;
-let theme: 'dark' | 'light' = (ls.get('swarmroom.theme') as 'dark' | 'light') || 'dark';
+let theme: 'dark' | 'light' = (ls.get('swarmroom.theme') as 'dark' | 'light') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 const closedHosts = new Set<string>(JSON.parse(ls.get('swarmroom.closedHosts') || '[]'));
 const pending = new Map<string, number>(); // host|id of sessions we just started -> time
 let splitDir: 'row' | 'col' = 'row';
@@ -67,6 +67,7 @@ function splitLeaf(id: string, dir: 'row' | 'col', v: View) {
   layout = mapTree(layout, n => (n.t === 'leaf' && n.id === id ? mkSplit(dir, n, nl) : undefined));
   focus = nl.id; maxed = null; full = null;
   renderAll();
+  focusBody(nl.id);
 }
 function closeLeaf(id: string) {
   if (layout.t === 'leaf') { layout.v = { k: 'empty' }; renderAll(); return; }
@@ -83,6 +84,7 @@ function closeLeaf(id: string) {
 const sameView = (a: View, b: View) => JSON.stringify(a) === JSON.stringify(b);
 function showIn(v: View, where: 'focus' | 'right' = 'focus') {
   full = null;
+  if (v.k === 'session') wantTake.add(v.host + '|' + v.id);
   const ex = leaves().find(l => sameView(l.v, v));
   if (ex) { focus = ex.id; renderAll(); focusBody(ex.id); return; }
   if (where === 'right') return splitLeaf(focus, 'row', v);
@@ -136,12 +138,11 @@ function sessionItem(s: Session) {
   const cur = leaves().some(l => l.id === focus && l.v.k === 'session' && l.v.host === s.host && l.v.id === s.id);
   const dim = s.ui === 'stale' || s.ui === 'offline' || s.ui === 'failed';
   const badge = s.ui === 'idle' ? '' : `<span class="badge ${s.ui} hideonhover">${LABEL[s.ui]}</span>`;
-  const kind = s.kind === 'background' ? '' : `<span title="Interactive session in another terminal: status only. Type /bg there to manage it here.">· ext</span>`;
   return `<div class="item ${cur ? 'cur' : ''} ${dim ? 'dim' : ''}" data-act="open" data-host="${esc(s.host)}" data-id="${esc(s.id)}" title="${esc(s.name)} · ${esc(s.cwd)}">
     <span class="sdot st ${s.ui}"></span>
     <div class="body">
       <div class="name"><span>${esc(s.name)}</span></div>
-      <div class="line2"><div class="meta">${ic('folder')}${esc(base(s.cwd))}<span>·</span>${ago(s.startedAt)}${kind}</div>${rcPill(s)}</div>
+      <div class="line2"><div class="meta">${ic('folder')}${esc(base(s.cwd))}<span>·</span>${ago(s.startedAt)}</div>${rcPill(s)}</div>
     </div>
     <div class="right">${badge}
       <span class="hov"><button class="iconbtn" style="width:22px;height:22px" data-act="side" data-host="${esc(s.host)}" data-id="${esc(s.id)}" title="Open to the side">${ic('right', 'sm')}</button>
@@ -178,13 +179,13 @@ function renderSide() {
   const shells = (S?.terms ?? []).filter(t => t.kind === 'shell');
   const hw = S?.hivewire;
   side.innerHTML = `
-    <div class="brand"><div class="logo"><span></span></div><b>swarmroom</b><span class="sp"></span>
+    <div class="brand"><img class="logo" src="swarmroom.png" alt=""><b>swarmroom</b><span class="sp"></span>
       <button class="iconbtn" data-act="theme" title="Toggle theme">${ic(theme === 'dark' ? 'sun' : 'moon')}</button></div>
     <div class="apps">
       <button class="appbtn pad ${full === 'pad' ? 'on' : ''}" data-act="full" data-app="pad">
-        <span class="glyph">${ic('pad', 'lg')}</span><span class="t"><b>Promptpad</b><small>${S?.pad.version ? esc(S.pad.version) + ' · your unsent prompts' : 'downloading…'}</small></span><kbd>Alt P</kbd></button>
+        <span class="glyph">${ic('pad', 'lg')}</span><span class="t"><b>Promptpad</b><small>${S?.pad.version ? 'your unsent prompts · ' + esc(S.pad.version) : esc(S?.pad.error || '')}</small></span><kbd>Alt P</kbd></button>
       <button class="appbtn hive ${full === 'hive' ? 'on' : ''}" data-act="full" data-app="hive">
-        <span class="glyph">${ic('hive', 'lg')}</span><span class="t"><b>Hivewire</b><small>${hw?.running ? '<span class="livedot"></span>running' : '<span class="livedot off"></span>' + (hw?.binary ? 'starting' : 'not installed')}</small></span><kbd>Alt H</kbd></button>
+        <span class="glyph">${ic('hive', 'lg')}</span><span class="t"><b>Hivewire</b><small>${hw?.running ? '<span class="livedot"></span>live subagents' : '<span class="livedot off"></span>off'}</small></span><kbd>Alt H</kbd></button>
     </div>
     <button class="search" data-act="palette">${ic('search', 'sm')}<span>Search sessions, run command…</span><kbd>Ctrl ⇧ K</kbd></button>
     <div class="scroll">
@@ -227,7 +228,11 @@ function sessionMode(v: Extract<View, { k: 'session' }>): string {
 }
 function bodyKey(v: View): string {
   switch (v.k) {
-    case 'session': return `s|${v.host}|${v.id}|${sessionMode(v)}`;
+    case 'session': {
+      const s = findSession(v.host, v.id);
+      const t = s ? takeovers.get(takeKey(s.host, s.sessionId)) : undefined;
+      return `s|${v.host}|${v.id}|${sessionMode(v)}|${t ? t.state + (t.msg ?? '') : ''}`;
+    }
     case 'term': return `t|${v.id}|${termOf(v.id) ? 'ok' : S ? 'gone' : 'loading'}`;
     case 'pad': return 'pad';
     case 'hive': return `h|${v.host ?? ''}|${v.id ?? ''}`;
@@ -244,6 +249,40 @@ function iframe(src: string) {
   f.setAttribute('allow', 'clipboard-read; clipboard-write');
   return f;
 }
+const padSrc = () => 'promptpad/?theme=' + theme;
+function syncPadTheme() {
+  for (const f of $$<HTMLIFrameElement>('iframe.appframe')) {
+    if (f.src.includes('promptpad/')) f.contentWindow?.postMessage({ type: 'promptpad:theme', theme }, '*');
+  }
+}
+
+// ---- taking over sessions started outside swarmroom ----
+// The CLI can only attach background sessions, so an interactive one is ended in its terminal
+// and resumed in the background (same conversation, name and Remote Control). A session in the
+// middle of a turn is taken over when the turn finishes.
+const takeovers = new Map<string, { state: 'waiting' | 'running' | 'error'; msg?: string }>();
+const wantTake = new Set<string>(); // sessions the user opened this visit (restored layouts never take over by themselves)
+const takeKey = (host: string, sid: string) => host + '|' + sid;
+async function takeOver(s: Session) {
+  const k = takeKey(s.host, s.sessionId);
+  if (takeovers.get(k)?.state === 'running') return;
+  if (s.status === 'busy') { takeovers.set(k, { state: 'waiting' }); refreshPanes(); return; }
+  takeovers.set(k, { state: 'running' });
+  refreshPanes();
+  try {
+    const r = await api.takeOver(s.host, s.sessionId);
+    takeovers.delete(k);
+    for (const x of leaves()) if (x.v.k === 'session' && x.v.host === s.host && (x.v.id === s.id || x.v.id === s.sessionId)) x.v = { k: 'session', host: s.host, id: r.id };
+    pending.set(s.host + '|' + r.id, Date.now());
+    toast(`${esc(s.name)} is now in swarmroom`);
+    renderAll();
+    poll();
+  } catch (e) {
+    takeovers.set(k, { state: 'error', msg: (e as Error).message });
+    refreshPanes();
+  }
+}
+
 function makeBody(l: Leaf, key: string): Body {
   const el = document.createElement('div');
   el.className = 'pbody';
@@ -269,8 +308,16 @@ function makeBody(l: Leaf, key: string): Body {
     } else if (mode === 'starting' || mode === 'loading') {
       el.innerHTML = '<div class="loadingterm"><span class="spinner"></span> Starting session…</div>';
     } else if (mode === 'external' && s) {
-      el.innerHTML = card(`${esc(s.name)} runs in another terminal`, `This is an interactive session (pid ${s.pid}) started outside swarmroom, so it can't be attached here. Status and Remote Control still show live. To manage it here, type <code>/bg</code> in that terminal.`,
-        `<button class="btn" data-act="cwdterm" data-host="${esc(v.host)}" data-id="${esc(s.id)}">${ic('term', 'sm')} Terminal in ${esc(base(s.cwd))}</button><button class="btn" data-act="hivefor" data-host="${esc(v.host)}" data-id="${esc(s.id)}">${ic('hive', 'sm')} Hivewire for it</button>`, s.ui);
+      const t = takeovers.get(takeKey(s.host, s.sessionId));
+      if (t?.state === 'running') {
+        el.innerHTML = '<div class="loadingterm"><span class="spinner"></span> Moving ' + esc(s.name) + ' into swarmroom…</div>';
+      } else if (t?.state === 'waiting') {
+        el.innerHTML = card(`Taking over ${esc(s.name)} when this turn finishes`, `It is working in another terminal (pid ${s.pid}). When the turn ends swarmroom closes it there and resumes it here, with the same conversation${s.rc ? ' and Remote Control' : ''}.`,
+          `<button class="btn ghost" data-act="canceltake" data-host="${esc(v.host)}" data-id="${esc(s.sessionId)}">Cancel</button>`, 'working');
+      } else {
+        el.innerHTML = card(`${esc(s.name)} is open in another terminal`, `${t?.state === 'error' ? `<span class="errtext">${esc(t.msg)}</span><br>` : ''}To show it here, swarmroom closes it in that terminal (pid ${s.pid}) and resumes it in the background, with the same conversation${s.rc ? ' and Remote Control' : ''}.`,
+          `<button class="btn primary" data-act="take" data-leaf="${l.id}">${ic('session', 'sm')} Open it here</button>`, s.ui);
+      }
     } else if (mode === 'stale' && s) {
       el.innerHTML = card(`${esc(s.name)} is ${s.state === 'failed' ? 'failed' : 'parked'}`, 'The background session is no longer running (finished, stopped, or stopped by the supervisor after about an hour unattached). Its conversation is on disk; respawning picks it up where it left off.',
         `<button class="btn primary" data-act="sact" data-verb="respawn" data-host="${esc(v.host)}" data-id="${esc(s.id)}">${ic('refresh', 'sm')} Respawn</button><button class="btn ghost danger" data-act="sact" data-verb="rm" data-host="${esc(v.host)}" data-id="${esc(s.id)}">Remove</button>`, 'stale');
@@ -291,7 +338,7 @@ function makeBody(l: Leaf, key: string): Body {
       el.innerHTML = card('Terminal closed', 'This terminal no longer exists (closed, or swarmroom restarted).', `<button class="btn primary" data-act="emptyhere" data-leaf="${l.id}">Choose something else</button>`);
     } else el.innerHTML = '<div class="loadingterm"><span class="spinner"></span></div>';
   } else if (v.k === 'pad') {
-    el.append(iframe('promptpad/'));
+    el.append(iframe(padSrc()));
   } else if (v.k === 'hive') {
     const s = v.host && v.id ? findSession(v.host, v.id) : null;
     el.append(iframe('hivewire/' + (s ? '?session=' + encodeURIComponent(s.sessionId) : '')));
@@ -386,7 +433,7 @@ function fullEl(app: 'pad' | 'hive') {
       <button class="btn sm" data-act="pinfull">${ic('right', 'sm')} Open as split pane</button><kbd class="hide-narrow">Esc</kbd></div>`;
   const body = document.createElement('div');
   body.className = 'pbody';
-  frames[app] ??= iframe(isPad ? 'promptpad/' : 'hivewire/');
+  frames[app] ??= iframe(isPad ? padSrc() : 'hivewire/');
   body.append(frames[app]);
   d.append(body);
   return d;
@@ -444,7 +491,7 @@ function renderStatus() {
   const hw = S.hivewire;
   $('#statusbar')!.innerHTML = `
     ${S.hosts.map(h => `<span class="${h.local ? '' : ''}"><span class="hdot ${h.reachable || !h.polled ? '' : 'down'}"></span>${esc(h.name)}${h.local ? '' : h.reachable ? ' · ' + h.latencyMs + ' ms' : ' offline'}</span>`).join('')}
-    <span style="color:${hw.running ? 'var(--hive)' : 'var(--faint)'}" title="${esc(hw.error || hw.binary || '')}">${ic('hive', 'xs')} hivewire ${hw.running ? 'running' : hw.binary ? 'stopped' : 'not installed'}</span>
+    <span style="color:${hw.running ? 'var(--hive)' : 'var(--faint)'}" title="${esc(hw.error || '')}">${ic('hive', 'xs')} hivewire ${hw.running ? 'running' : 'off'}</span>
     <span class="hide-narrow" title="${esc(S.pad.error || '')}">${ic('pad', 'xs')} promptpad ${esc(S.pad.version || '…')}</span>
     <span class="hide-narrow">${ic('rc', 'xs')} Remote Control ${S.settings.remoteControlDefault ? 'on' : 'off'} for new sessions</span>
     <span class="sp"></span><span class="hide-narrow">swarmroom ${esc(S.version)}</span>`;
@@ -618,8 +665,8 @@ function settings() {
   const rc = S?.settings.remoteControlDefault ?? true;
   openVeil(`<div class="modal"><header><h2>Settings</h2></header><div class="mb">
     <div class="toggle"><div class="t"><b>${ic('rc', 'sm')} Remote Control for new sessions</b><small>Default on. Each new session can still opt out.</small></div><button class="sw ${rc ? 'on' : ''}" id="stRc"></button></div>
-    <div class="toggle"><div class="t"><b>${ic('hive', 'sm')} Hivewire</b><small>${S?.hivewire.running ? 'Running, started with swarmroom.' : esc(S?.hivewire.error || 'Not running.')}</small></div></div>
-    <div class="toggle"><div class="t"><b>${ic('pad', 'sm')} Promptpad</b><small>${S?.pad.version ? 'Version ' + esc(S.pad.version) + ', kept up to date from GitHub releases.' : esc(S?.pad.error || 'Downloading…')}</small></div></div>
+    <div class="toggle"><div class="t"><b>${ic('hive', 'sm')} Hivewire</b><small>${S?.hivewire.running ? 'Built in and running.' : esc(S?.hivewire.error || 'Not running.')}</small></div></div>
+    <div class="toggle"><div class="t"><b>${ic('pad', 'sm')} Promptpad</b><small>${S?.pad.version ? 'Built in, version ' + esc(S.pad.version) + '. Follows the swarmroom theme.' : esc(S?.pad.error || 'Downloading…')}</small></div></div>
   </div><footer><button class="btn primary" data-close>Done</button></footer></div>`);
   $('#stRc')!.onclick = async () => {
     const on = !$('#stRc')!.classList.contains('on');
@@ -663,6 +710,7 @@ function toggleTheme() {
   document.documentElement.dataset.theme = theme;
   ls.set('swarmroom.theme', theme);
   for (const b of bodies.values()) b.tv?.setTheme(theme === 'light');
+  syncPadTheme();
   renderSide();
 }
 
@@ -729,9 +777,11 @@ document.addEventListener('click', async e => {
       else l.v = host && id ? { k: 'hive', host, id } : { k: 'hive' };
       focus = l.id; renderAll(); focusBody(l.id); break;
     }
-    case 'fillsess': { const l = findLeaf(t.dataset.leaf!)!; l.v = { k: 'session', host, id }; focus = l.id; renderAll(); focusBody(l.id); break; }
+    case 'fillsess': { const l = findLeaf(t.dataset.leaf!)!; l.v = { k: 'session', host, id }; wantTake.add(host + '|' + id); focus = l.id; renderAll(); focusBody(l.id); break; }
     case 'emptyhere': { const l = findLeaf(t.dataset.leaf!)!; l.v = { k: 'empty' }; renderAll(); break; }
     case 'reattach': { const l = findLeaf(t.dataset.leaf!); if (l) { bodies.get(l.id)?.dispose(); bodies.delete(l.id); renderStage(); } break; }
+    case 'take': { const l = findLeaf(t.dataset.leaf!); if (l?.v.k === 'session') { const s = findSession(l.v.host, l.v.id); if (s) takeOver(s); } break; }
+    case 'canceltake': takeovers.delete(takeKey(host, id)); refreshPanes(); break;
     case 'sact': sessionAction(host, id, t.dataset.verb as 'stop' | 'respawn' | 'rm'); break;
   }
 });
@@ -775,6 +825,21 @@ document.addEventListener('mousedown', e => {
 });
 
 // ================= polling =================
+/** Start takeovers the user asked for, and finish the ones waiting for a turn to end. */
+function driveTakeovers() {
+  for (const l of leaves()) {
+    if (l.v.k !== 'session') continue;
+    const s = findSession(l.v.host, l.v.id);
+    if (!s || s.kind === 'background' || !s.running || s.ui === 'loggedout' || s.ui === 'offline') continue;
+    const k = takeKey(s.host, s.sessionId);
+    const t = takeovers.get(k);
+    const asked = wantTake.has(l.v.host + '|' + l.v.id);
+    if ((asked && !t) || (t?.state === 'waiting' && s.status !== 'busy')) {
+      wantTake.delete(l.v.host + '|' + l.v.id);
+      takeOver(s);
+    }
+  }
+}
 let polling = false;
 async function poll() {
   if (polling) return;
@@ -793,6 +858,7 @@ async function poll() {
     } else {
       renderSide(); renderTop(); renderStatus(); refreshPanes();
     }
+    driveTakeovers();
   } catch { /* keep the last state; the status bar shows hosts */ }
   finally { polling = false; }
 }

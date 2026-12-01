@@ -38,5 +38,8 @@ const I: Record<string, string> = {
   side:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>',
 };
 
-export const ic = (n: string, c = '') =>
+// promptpad and hivewire use their own app icons.
+const APP: Record<string, string> = { pad: 'promptpad.png', hive: 'hivewire.png' };
+
+export const ic = (n: string, c = '') => APP[n] ? `<img class="ic appimg ${c}" src="${APP[n]}" alt="">` :
   `<svg class="ic ${c}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${I[n] || ''}</svg>`;
