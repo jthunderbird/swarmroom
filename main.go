@@ -78,7 +78,7 @@ func start(listen string, noHive bool, cfgPath string) (*app, error) {
 	if st := hv.Status(); st.Error != "" {
 		log.Printf("hivewire: %s", st.Error)
 	}
-	srv := server.New(cfg, hv, pad.New())
+	srv := server.New(cfg, hv, pad.New(filepath.Join(config.Dir(), "promptpad")))
 	hs := &http.Server{Handler: server.LogRequests(srv.Handler()), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

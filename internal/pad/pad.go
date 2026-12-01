@@ -1,12 +1,25 @@
 // Package pad serves promptpad (https://github.com/jthunderbird/promptpad) inside swarmroom.
+//
 // promptpad's single-file web build is compiled into the binary (`make promptpad` downloads the
-// latest release into bundle/ before the build), so nothing needs to be installed or fetched.
+// latest release into bundle/ before the build). swarmroom loads it with ?host=1, which makes
+// promptpad keep its workspaces as real files on this machine (api/file, api/sig), so a loaded
+// workspace survives restarts and is the same on every device. promptpad's own browser settings
+// (GitHub sign-in, sync state, preferences) are mirrored here too (api/kv) by a small script
+// added to the page.
 package pad
 
 import (
+	"bytes"
 	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 )
 
 //go:embed all:bundle
@@ -24,11 +37,17 @@ type Status struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// Pad serves the embedded promptpad page.
-type Pad struct{}
+// Pad serves the embedded promptpad page and its storage.
+type Pad struct {
+	dir string // workspace files and kv.json
+	mu  sync.Mutex
+}
 
-// New returns the embedded promptpad.
-func New() *Pad { return &Pad{} }
+// New returns the embedded promptpad keeping its files in dir.
+func New(dir string) *Pad {
+	_ = os.MkdirAll(dir, 0o700)
+	return &Pad{dir: dir}
+}
 
 // Status reports the bundled promptpad version.
 func (p *Pad) Status() Status {
@@ -40,7 +59,155 @@ func (p *Pad) Status() Status {
 
 // ServeHTTP serves promptpad; mount it with the /promptpad prefix stripped.
 func (p *Pad) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	_, _ = w.Write(page)
+	switch r.URL.Path {
+	case "/api/file":
+		p.file(w, r)
+	case "/api/sig":
+		p.sig(w, r)
+	case "/api/kv":
+		p.kv(w, r)
+	default:
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		if r.URL.Query().Has("host") {
+			_, _ = w.Write(withShim(page))
+			return
+		}
+		_, _ = w.Write(page)
+	}
+}
+
+// resolve maps a promptpad host path (relative, forward slashes) into the storage folder.
+func (p *Pad) resolve(rel string) (string, error) {
+	rel = filepath.FromSlash(strings.TrimSpace(rel))
+	if rel == "" || filepath.IsAbs(rel) || strings.HasPrefix(filepath.Clean(rel), "..") || strings.Contains(rel, ":") {
+		return "", errors.New("bad path")
+	}
+	return filepath.Join(p.dir, "files", filepath.Clean(rel)), nil
+}
+
+func sigOf(st os.FileInfo) string { return fmt.Sprintf("%d:%d", st.ModTime().UnixNano(), st.Size()) }
+
+func (p *Pad) file(w http.ResponseWriter, r *http.Request) {
+	path, err := p.resolve(r.URL.Query().Get("path"))
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		b, err := os.ReadFile(path)
+		if err != nil {
+			http.Error(w, "not found", 404)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(b)
+	case http.MethodPut:
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<20))
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if err := writeAtomic(path, b); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		st, _ := os.Stat(path)
+		_, _ = w.Write([]byte(sigOf(st)))
+	default:
+		http.Error(w, "method", 405)
+	}
+}
+
+func (p *Pad) sig(w http.ResponseWriter, r *http.Request) {
+	path, err := p.resolve(r.URL.Query().Get("path"))
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		http.Error(w, "not found", 404)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(sigOf(st)))
+}
+
+// kv stores promptpad's localStorage entries (keys starting with "promptpad.").
+func (p *Pad) kv(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	file := filepath.Join(p.dir, "kv.json")
+	m := map[string]string{}
+	if b, err := os.ReadFile(file); err == nil {
+		_ = json.Unmarshal(b, &m)
+	}
+	if r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(m)
+		return
+	}
+	key := r.URL.Query().Get("key")
+	if !strings.HasPrefix(key, "promptpad.") {
+		http.Error(w, "bad key", 400)
+		return
+	}
+	switch r.Method {
+	case http.MethodPut:
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		m[key] = string(b)
+	case http.MethodDelete:
+		delete(m, key)
+	default:
+		http.Error(w, "method", 405)
+		return
+	}
+	b, _ := json.Marshal(m)
+	if err := writeAtomic(file, b); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeAtomic(path string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// shim restores promptpad's settings from swarmroom before promptpad starts, and mirrors every
+// later change back. The unsaved-workspace recovery copy stays per browser: with ?host=1 the
+// workspace is always a file here anyway.
+const shim = `<script>(function(){var P='promptpad.',SKIP={'promptpad.recovery':1};
+function put(k,v){try{fetch('api/kv?key='+encodeURIComponent(k),{method:v===null?'DELETE':'PUT',body:v===null?undefined:v,keepalive:true})}catch(e){}}
+var m={};try{var x=new XMLHttpRequest();x.open('GET','api/kv',false);x.send();if(x.status===200)m=JSON.parse(x.responseText||'{}')}catch(e){}
+try{for(var i=localStorage.length-1;i>=0;i--){var k=localStorage.key(i);if(k&&k.indexOf(P)===0&&!SKIP[k]&&!(k in m))put(k,localStorage.getItem(k))}
+for(var k2 in m)localStorage.setItem(k2,m[k2])}catch(e){}
+var set=Storage.prototype.setItem,rem=Storage.prototype.removeItem;
+Storage.prototype.setItem=function(k,v){set.call(this,k,v);if(this===localStorage&&String(k).indexOf(P)===0&&!SKIP[k])put(k,String(v))};
+Storage.prototype.removeItem=function(k){rem.call(this,k);if(this===localStorage&&String(k).indexOf(P)===0&&!SKIP[k])put(k,null)};})();</script>`
+
+func withShim(b []byte) []byte {
+	if i := bytes.Index(b, []byte("<head>")); i >= 0 {
+		out := append([]byte{}, b[:i+6]...)
+		out = append(out, shim...)
+		return append(out, b[i+6:]...)
+	}
+	return append([]byte(shim), b...)
 }

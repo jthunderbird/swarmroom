@@ -8,10 +8,12 @@ swarmroom doesn't replace Claude Code. It drives the `claude` CLI you already us
 
 - **Every session, however it started.** The sidebar lists sessions by host under the names you know from `/resume`, such as "OBD2 support feasibility assessment". Each one has a status (working, needs you, idle, stale, logged out, host offline) and a **Remote Control** pill that shows whether it's reachable from claude.ai and the Claude app.
 - **Open any session in a pane.** Background sessions attach directly (`claude attach` in a real terminal). A session started in some other terminal is moved into swarmroom when you open it. swarmroom closes it there and resumes it in the background, with the same conversation, name and Remote Control. If it's in the middle of a turn, swarmroom waits for the turn to finish first.
-- **Real split panes**, like VS Code. Split any pane right or down, split those panes again, drag the dividers, and maximize one pane. Each browser remembers its own layout.
+- **A workspace per session.** Clicking a session shows its own workspace: the session plus whatever you split in beside it (terminals, hivewire, promptpad, even other sessions). Click another session and back, and the first one is exactly as you left it. Workspaces are kept by swarmroom, so they survive restarts and look the same from every device.
+- **Real split panes**, like VS Code. Split any pane right or down, split those panes again, drag the dividers, and maximize one pane.
+- **Progress, not blank panes.** Starting, taking over or attaching a session shows what it's doing and how long it has taken.
 - **Terminals** on any host, opened beside a session in the session's own folder.
 - **New sessions.** Pick a host, folder, model, permission mode and first prompt. Remote Control is **on by default** (you can change that in Settings), and each session can opt out.
-- **Promptpad, built in.** It's at the top left (Alt+P). Open it full screen, or as a pane next to your sessions. It follows swarmroom's light or dark theme.
+- **Promptpad, built in.** It's at the top left (Alt+P). Open it full screen, or as a pane next to your sessions. It follows swarmroom's light or dark theme. Its workspace is a real file that swarmroom keeps, along with its settings and GitHub sign-in, so it's loaded and ready on every device.
 - **Hivewire, built in.** It runs as soon as swarmroom starts and sits right under Promptpad (Alt+H). Open it full screen, or as a pane that shows only the subagents of the session you're in.
 - **Remote hosts over SSH** use your normal OpenSSH setup (`~/.ssh/config`, keys, agent), the same as VS Code Remote-SSH. Nothing is installed on the remote host. It only needs `claude` on its PATH.
 - **Phone friendly.** Below 768 px the sidebar becomes a drawer, and splits still work.
@@ -36,6 +38,19 @@ swarmroom listens on **all network interfaces on port 7878**, so you can open `h
 
 There is **no login yet**; a login page is planned. Anyone who can reach the port can use swarmroom, and that means running commands as you on every host you added. Keep it on networks you trust, or use `--listen 127.0.0.1:7878`. Before exposing it to the internet, put it behind a reverse proxy that requires a login.
 
+## What swarmroom keeps
+
+swarmroom stores nothing about the sessions themselves: Claude Code owns them, and swarmroom reads their state fresh every few seconds. It keeps only these, in its config folder (`~/.config/swarmroom` on Linux, `%AppData%\swarmroom` on Windows):
+
+| File | What |
+| --- | --- |
+| `config.json` | SSH hosts and the Remote Control default |
+| `ui.json` | Each session's workspace: its splits and panes. Terminals in a workspace reopen in the same folder after a restart |
+| `promptpad/files/` | promptpad's workspace files (`workspace.ppad` and any you open or save) |
+| `promptpad/kv.json` | promptpad's settings, GitHub sign-in and sync state |
+
+Which workspace is open, and the light or dark theme, are per browser.
+
 ## How it works
 
 | Need | Source |
@@ -45,7 +60,7 @@ There is **no login yet**; a login page is planned. Anyone who can reach the por
 | Remote Control on or off | `bridgeSessionId` in `~/.claude/sessions/<pid>.json`. This file is undocumented, so the check could break when Claude Code changes |
 | Logged out | `claude auth status` |
 | Open a session in a pane | `claude attach <id>` in a pseudo-terminal (ConPTY on Windows) |
-| Open a session started elsewhere | End that process (SIGTERM), then `claude --bg --resume <session id> --name … [--remote-control …]` |
+| Open a session started elsewhere | End that process (SIGTERM), then `claude --bg --resume <session id> --name … [--remote-control …]`. A session dropped to a shell (its session file says `shell`) is not mid-turn and is taken over right away |
 | New session | `claude --bg --name … [--remote-control …] -- "<prompt>"` |
 | Stop, respawn, remove | `claude stop`, `claude respawn`, `claude rm` |
 | Remote hosts | The same commands over `ssh` (ControlMaster keeps one connection per host on Linux and macOS) |

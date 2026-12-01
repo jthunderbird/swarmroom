@@ -32,6 +32,9 @@ export class TermView {
   private opened = false;
   private wantFocus = false;
   onExit: () => void = () => {};
+  /** Called once, when the first output arrives. */
+  onFirstData: () => void = () => {};
+  private gotData = false;
 
   constructor(public id: string) {
     this.el = document.createElement('div');
@@ -47,9 +50,20 @@ export class TermView {
     this.term.attachCustomKeyEventHandler(e => !appKeys(e));
     this.term.onData(d => this.send(new TextEncoder().encode(d)));
     this.term.onBinary(d => this.send(Uint8Array.from(d, c => c.charCodeAt(0))));
-    this.ro = new ResizeObserver(() => this.resize());
+    // xterm must be opened on an element that is in the page and has a size; opened while
+    // detached or hidden it never draws. So wait for that (the observer fires when it happens).
+    this.ro = new ResizeObserver(() => { if (this.opened) this.resize(); else this.tryOpen(); });
     this.ro.observe(this.el);
-    requestAnimationFrame(() => { this.term.open(this.el); this.opened = true; this.resize(); this.connect(); if (this.wantFocus) this.term.focus(); });
+    this.connect();
+    requestAnimationFrame(() => this.tryOpen());
+  }
+
+  private tryOpen() {
+    if (this.opened || this.closed || !this.el.isConnected || this.el.clientWidth < 20 || this.el.clientHeight < 20) return;
+    this.term.open(this.el);
+    this.opened = true;
+    this.resize();
+    if (this.wantFocus) this.term.focus();
   }
 
   setTheme(light: boolean) { this.term.options.theme = light ? lightTheme : darkTheme; }
@@ -69,10 +83,11 @@ export class TermView {
     const ws = new WebSocket(`${proto}//${location.host}${base}api/ws?id=${encodeURIComponent(this.id)}`);
     ws.binaryType = 'arraybuffer';
     let first = true;
-    ws.onopen = () => { this.retry = 0; this.resize(); };
+    ws.onopen = () => { this.retry = 0; if (this.opened) this.resize(); };
     ws.onmessage = ev => {
       if (first) { this.term.reset(); first = false; }
       this.term.write(new Uint8Array(ev.data as ArrayBuffer));
+      if (!this.gotData) { this.gotData = true; this.onFirstData(); }
     };
     ws.onclose = ev => {
       this.ws = null;

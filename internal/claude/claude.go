@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,6 +80,7 @@ type sessionFile struct {
 	PID             int    `json:"pid"`
 	SessionID       string `json:"sessionId"`
 	BridgeSessionID string `json:"bridgeSessionId"`
+	Status          string `json:"status"`
 }
 
 const probeScript = `command -v claude >/dev/null 2>&1 || { echo "@@NOCLAUDE@@"; exit 0; }
@@ -239,6 +241,7 @@ func Merge(host string, active, agents []byte, files []byte, loggedIn bool) []Se
 		}
 	}
 	bridge := map[string]bool{}
+	fileStatus := map[string]string{}
 	dec := json.NewDecoder(bytes.NewReader(files))
 	for {
 		var f sessionFile
@@ -256,6 +259,9 @@ func Merge(host string, active, agents []byte, files []byte, loggedIn bool) []Se
 		}
 		if f.BridgeSessionID != "" {
 			bridge[f.SessionID] = true
+		}
+		if f.Status != "" {
+			fileStatus[f.SessionID] = f.Status
 		}
 	}
 	out := make([]Session, 0, len(rows))
@@ -275,6 +281,11 @@ func Merge(host string, active, agents []byte, files []byte, loggedIn bool) []Se
 		}
 		s.Running = running[s.SessionID]
 		s.RC = s.Running && bridge[s.SessionID]
+		// The session file is more precise than `claude agents`, which reports a session
+		// dropped to a shell (Ctrl+Z, or a `!` command) as busy although no turn is running.
+		if fileStatus[s.SessionID] == "shell" && s.Status == "busy" {
+			s.Status, s.WaitingFor = "idle", "shell"
+		}
 		s.UI = uiState(s, loggedIn)
 		out = append(out, s)
 	}
@@ -398,6 +409,8 @@ func TakeOver(ctx context.Context, h hosts.Host, s Session) (string, error) {
 	if !hasTranscript(ctx, h, s.SessionID) {
 		resume = ""
 	}
+	t0 := time.Now()
+	defer func() { log.Printf("takeover %s: done in %s", s.SessionID[:8], time.Since(t0).Round(time.Millisecond)) }()
 	if h.Local() {
 		if err := endProcess(ctx, s.PID); err != nil {
 			return "", err
@@ -409,6 +422,7 @@ func TakeOver(ctx context.Context, h hosts.Host, s Session) (string, error) {
 			return "", fmt.Errorf("end session: %s", strings.TrimSpace(firstLine(string(out))))
 		}
 	}
+	log.Printf("takeover %s: old process ended after %s", s.SessionID[:8], time.Since(t0).Round(time.Millisecond))
 	return Start(ctx, h, NewSession{Cwd: s.Cwd, Name: s.Name, RemoteControl: s.RC, Resume: resume})
 }
 

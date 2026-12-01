@@ -8,7 +8,7 @@ import { TermView, setAppKeys } from './termview';
 // ================= types =================
 type View =
   | { k: 'session'; host: string; id: string }
-  | { k: 'term'; id: string }
+  | { k: 'term'; id: string; host?: string; cwd?: string }
   | { k: 'pad' }
   | { k: 'hive'; host?: string; id?: string }
   | { k: 'empty'; from?: { host: string; id: string } };
@@ -26,25 +26,63 @@ const ls = {
 
 // ================= state =================
 let S: State | null = null;
-let uid = Date.now() % 100000;
-const nid = () => 'n' + (uid++).toString(36);
+const nid = () => 'n' + Math.random().toString(36).slice(2, 10);
 const leaf = (v: View): Leaf => ({ t: 'leaf', id: nid(), v });
 const mkSplit = (dir: 'row' | 'col', a: Node, b: Node, ratio = 0.5): Split => ({ t: 'split', id: nid(), dir, a, b, ratio });
 
+// Every session has its own workspace: the splits, terminals and panes you built around it.
+// Clicking a session in the sidebar brings its workspace back exactly as you left it. "home" is
+// the workspace shown before any session is picked. Workspaces are kept by swarmroom (/api/ui),
+// so they survive restarts and are the same on every device; which one is open is per device.
+interface Workspace { layout: Node; focus: string; maxed: string | null }
+let workspaces: Record<string, Workspace> = {};
+let current = ls.get('swarmroom.current') || 'home';
 let layout: Node = leaf({ k: 'empty' });
 let focus = layout.id;
 let maxed: string | null = null;
+const wsKeyOf = (s: Session) => s.host + '|' + s.sessionId;
+function newWorkspace(key: string): Workspace {
+  const [host, sid] = key.split('|');
+  const l = leaf(sid ? { k: 'session', host, id: sid } : { k: 'empty' });
+  return { layout: l, focus: l.id, maxed: null };
+}
+function stash() { workspaces[current] = { layout, focus, maxed }; }
+function load(key: string) {
+  const w = workspaces[key] ??= newWorkspace(key);
+  current = key; layout = w.layout; focus = w.focus; maxed = w.maxed;
+  if (!findLeaf(focus)) focus = leaves()[0].id;
+  ls.set('swarmroom.current', key);
+}
+/** Show a session's workspace (creating it with just the session the first time). */
+function switchTo(key: string) {
+  full = null;
+  if (key === current) { renderAll(); return; }
+  stash(); load(key); renderAll(); focusBody(focus);
+}
 let full: 'pad' | 'hive' | null = null;
 let theme: 'dark' | 'light' = (ls.get('swarmroom.theme') as 'dark' | 'light') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 const closedHosts = new Set<string>(JSON.parse(ls.get('swarmroom.closedHosts') || '[]'));
 const pending = new Map<string, number>(); // host|id of sessions we just started -> time
 let splitDir: 'row' | 'col' = 'row';
 
-try {
-  const saved = JSON.parse(ls.get('swarmroom.layout.v1') || 'null');
-  if (saved?.layout) { layout = saved.layout; focus = saved.focus; }
-} catch { /* start fresh */ }
-const save = () => ls.set('swarmroom.layout.v1', JSON.stringify({ layout, focus }));
+let saveT = 0;
+let uiLoaded = false;
+/** Store all workspaces in swarmroom (debounced). */
+function save() {
+  stash();
+  if (!uiLoaded) return;
+  clearTimeout(saveT);
+  saveT = window.setTimeout(() => { void fetch('api/ui', { method: 'PUT', body: JSON.stringify({ v: 1, workspaces }) }).catch(() => {}); }, 400);
+}
+async function loadUI() {
+  try {
+    const j = await (await fetch('api/ui', { cache: 'no-store' })).json();
+    if (j && j.v === 1 && j.workspaces) workspaces = j.workspaces;
+  } catch { /* start fresh */ }
+  uiLoaded = true;
+  load(workspaces[current] ? current : 'home');
+}
+const allLeaves = () => { stash(); return Object.values(workspaces).flatMap(w => leaves(w.layout)); };
 
 function leaves(n: Node = layout, out: Leaf[] = []): Leaf[] {
   if (n.t === 'leaf') out.push(n); else { leaves(n.a, out); leaves(n.b, out); }
@@ -62,6 +100,7 @@ function splitLeaf(id: string, dir: 'row' | 'col', v: View) {
     const o = findLeaf(id);
     if (o?.v.k === 'session') v.from = { host: o.v.host, id: o.v.id };
     else if (o?.v.k === 'hive' && o.v.host && o.v.id) v.from = { host: o.v.host, id: o.v.id };
+    else if (current.includes('|')) { const [host, sid] = current.split('|'); v.from = { host, id: sid }; } // the workspace's own session
   }
   const nl = leaf(v);
   layout = mapTree(layout, n => (n.t === 'leaf' && n.id === id ? mkSplit(dir, n, nl) : undefined));
@@ -84,7 +123,12 @@ function closeLeaf(id: string) {
 const sameView = (a: View, b: View) => JSON.stringify(a) === JSON.stringify(b);
 function showIn(v: View, where: 'focus' | 'right' = 'focus') {
   full = null;
-  if (v.k === 'session') wantTake.add(v.host + '|' + v.id);
+  if (v.k === 'session') {
+    const s = findSession(v.host, v.id);
+    if (s) wantTake.add(wsKeyOf(s));
+    if (where === 'focus' && s) { switchTo(wsKeyOf(s)); driveTakeovers(); return; }
+    if (s) v = { k: 'session', host: s.host, id: s.sessionId };
+  }
   const ex = leaves().find(l => sameView(l.v, v));
   if (ex) { focus = ex.id; renderAll(); focusBody(ex.id); return; }
   if (where === 'right') return splitLeaf(focus, 'row', v);
@@ -102,6 +146,7 @@ function focusedSession(): Session | null {
   if (f?.v.k === 'session') return findSession(f.v.host, f.v.id);
   if (f?.v.k === 'hive' && f.v.host && f.v.id) return findSession(f.v.host, f.v.id);
   if (f?.v.k === 'empty' && f.v.from) return findSession(f.v.from.host, f.v.from.id);
+  if (current.includes('|')) { const [h, sid] = current.split('|'); return findSession(h, sid); } // the workspace's session
   return null;
 }
 const LABEL: Record<string, string> = { working: 'Working', waiting: 'Needs you', idle: 'Idle', stale: 'Stale', failed: 'Failed', loggedout: 'Logged out', offline: 'Host offline' };
@@ -135,7 +180,7 @@ function rcPill(s: Session) {
   return `<span class="rcpill ${st}" title="${tip}">${ic('rc')}${st === 'off' ? 'off' : 'RC'}</span>`;
 }
 function sessionItem(s: Session) {
-  const cur = leaves().some(l => l.id === focus && l.v.k === 'session' && l.v.host === s.host && l.v.id === s.id);
+  const cur = current === wsKeyOf(s);
   const dim = s.ui === 'stale' || s.ui === 'offline' || s.ui === 'failed';
   const badge = s.ui === 'idle' ? '' : `<span class="badge ${s.ui} hideonhover">${LABEL[s.ui]}</span>`;
   return `<div class="item ${cur ? 'cur' : ''} ${dim ? 'dim' : ''}" data-act="open" data-host="${esc(s.host)}" data-id="${esc(s.id)}" title="${esc(s.name)} · ${esc(s.cwd)}">
@@ -179,7 +224,7 @@ function renderSide() {
   const shells = (S?.terms ?? []).filter(t => t.kind === 'shell');
   const hw = S?.hivewire;
   side.innerHTML = `
-    <div class="brand"><img class="logo" src="swarmroom.png" alt=""><b>swarmroom</b><span class="sp"></span>
+    <div class="brand"><button class="brandbtn" data-act="home" title="Home workspace"><img class="logo" src="swarmroom.png" alt=""><b>swarmroom</b></button><span class="sp"></span>
       <button class="iconbtn" data-act="theme" title="Toggle theme">${ic(theme === 'dark' ? 'sun' : 'moon')}</button></div>
     <div class="apps">
       <button class="appbtn pad ${full === 'pad' ? 'on' : ''}" data-act="full" data-app="pad">
@@ -249,7 +294,7 @@ function iframe(src: string) {
   f.setAttribute('allow', 'clipboard-read; clipboard-write');
   return f;
 }
-const padSrc = () => 'promptpad/?theme=' + theme;
+const padSrc = () => 'promptpad/?host=1&theme=' + theme;
 function syncPadTheme() {
   for (const f of $$<HTMLIFrameElement>('iframe.appframe')) {
     if (f.src.includes('promptpad/')) f.contentWindow?.postMessage({ type: 'promptpad:theme', theme }, '*');
@@ -263,17 +308,17 @@ function syncPadTheme() {
 const takeovers = new Map<string, { state: 'waiting' | 'running' | 'error'; msg?: string }>();
 const wantTake = new Set<string>(); // sessions the user opened this visit (restored layouts never take over by themselves)
 const takeKey = (host: string, sid: string) => host + '|' + sid;
-async function takeOver(s: Session) {
+async function takeOver(s: Session, force = false) {
   const k = takeKey(s.host, s.sessionId);
   if (takeovers.get(k)?.state === 'running') return;
-  if (s.status === 'busy') { takeovers.set(k, { state: 'waiting' }); refreshPanes(); return; }
+  if (s.status === 'busy' && !force) { takeovers.set(k, { state: 'waiting' }); refreshPanes(); return; }
   takeovers.set(k, { state: 'running' });
   refreshPanes();
   try {
-    const r = await api.takeOver(s.host, s.sessionId);
+    const r = await api.takeOver(s.host, s.sessionId, force);
     takeovers.delete(k);
-    for (const x of leaves()) if (x.v.k === 'session' && x.v.host === s.host && (x.v.id === s.id || x.v.id === s.sessionId)) x.v = { k: 'session', host: s.host, id: r.id };
-    pending.set(s.host + '|' + r.id, Date.now());
+    pending.set(s.host + '|' + s.sessionId, Date.now());
+    void r;
     toast(`${esc(s.name)} is now in swarmroom`);
     renderAll();
     poll();
@@ -281,6 +326,29 @@ async function takeOver(s: Session) {
     takeovers.set(k, { state: 'error', msg: (e as Error).message });
     refreshPanes();
   }
+}
+
+/** A progress overlay with the elapsed time, so a slow start never looks like a blank pane. */
+function loader(el: HTMLElement, label: string) {
+  const box = document.createElement('div');
+  box.className = 'loadingterm';
+  const t0 = Date.now();
+  let text = label;
+  const paint = () => {
+    const sec = Math.floor((Date.now() - t0) / 1000);
+    box.innerHTML = `<div class="ldcard"><div class="ldrow"><span class="spinner"></span><span>${esc(text)}</span><span class="ldsec">${sec}s</span></div><div class="ldbar"><i></i></div>${sec >= 25 && retry ? `<button class="btn sm" data-ldretry>Reconnect</button>` : ''}</div>`;
+    const r = box.querySelector<HTMLElement>('[data-ldretry]');
+    if (r && retry) r.onclick = retry;
+  };
+  let retry: (() => void) | null = null;
+  paint();
+  el.append(box);
+  const iv = setInterval(() => { if (!box.isConnected && !el.isConnected) return; paint(); }, 1000);
+  return {
+    set(l: string) { text = l; paint(); },
+    onRetry(f: () => void) { retry = f; },
+    done() { clearInterval(iv); box.remove(); },
+  };
 }
 
 function makeBody(l: Leaf, key: string): Body {
@@ -294,26 +362,30 @@ function makeBody(l: Leaf, key: string): Body {
     const mode = sessionMode(v);
     const hn = esc(h?.name ?? v.host);
     if (mode === 'attach' && s) {
-      el.innerHTML = '<div class="loadingterm"><span class="spinner"></span> Attaching…</div>';
+      const ld = loader(el, `Attaching to ${s.name}…`);
+      const reattach = () => { bodies.get(l.id)?.dispose(); bodies.delete(l.id); refreshPanes(); };
+      ld.onRetry(reattach);
       api.newTerm({ host: v.host, kind: 'attach', session: s.id, cols: 120, rows: 32 }).then(t => {
-        if (!el.isConnected && bodies.get(l.id) !== b) return;
-        el.innerHTML = '';
+        if (bodies.get(l.id) !== b) return;
         b.tv = new TermView(t.id);
+        ld.set('Loading Claude Code…');
+        b.tv.onFirstData = () => ld.done();
         b.tv.onExit = () => {
+          ld.done();
           el.insertAdjacentHTML('beforeend', card('Detached', 'The attach ended. The session itself keeps running.', `<button class="btn primary" data-act="reattach" data-leaf="${l.id}">${ic('refresh', 'sm')} Attach again</button>`));
         };
-        el.append(b.tv.el);
+        el.prepend(b.tv.el);
         if (focus === l.id) b.tv.focus();
-      }).catch(e => { el.innerHTML = card('Could not attach', errMsg(e), `<button class="btn primary" data-act="reattach" data-leaf="${l.id}">Try again</button>`, 'loggedout'); });
+      }).catch(e => { ld.done(); el.innerHTML = card('Could not attach', errMsg(e), `<button class="btn primary" data-act="reattach" data-leaf="${l.id}">Try again</button>`, 'loggedout'); });
     } else if (mode === 'starting' || mode === 'loading') {
-      el.innerHTML = '<div class="loadingterm"><span class="spinner"></span> Starting session…</div>';
+      loader(el, mode === 'starting' ? 'Starting the session in the background…' : 'Looking for the session…');
     } else if (mode === 'external' && s) {
       const t = takeovers.get(takeKey(s.host, s.sessionId));
-      if (t?.state === 'running') {
-        el.innerHTML = '<div class="loadingterm"><span class="spinner"></span> Moving ' + esc(s.name) + ' into swarmroom…</div>';
+      if (t?.state === 'running' || (!t && wantTake.has(wsKeyOf(s)))) {
+        loader(el, `Moving ${s.name} into swarmroom: closing it in the other terminal, then resuming it here…`);
       } else if (t?.state === 'waiting') {
         el.innerHTML = card(`Taking over ${esc(s.name)} when this turn finishes`, `It is working in another terminal (pid ${s.pid}). When the turn ends swarmroom closes it there and resumes it here, with the same conversation${s.rc ? ' and Remote Control' : ''}.`,
-          `<button class="btn ghost" data-act="canceltake" data-host="${esc(v.host)}" data-id="${esc(s.sessionId)}">Cancel</button>`, 'working');
+          `<button class="btn" data-act="takenow" data-leaf="${l.id}" title="Interrupts the turn that is running">Take over now</button><button class="btn ghost" data-act="canceltake" data-host="${esc(v.host)}" data-id="${esc(s.sessionId)}">Cancel</button>`, 'working');
       } else {
         el.innerHTML = card(`${esc(s.name)} is open in another terminal`, `${t?.state === 'error' ? `<span class="errtext">${esc(t.msg)}</span><br>` : ''}To show it here, swarmroom closes it in that terminal (pid ${s.pid}) and resumes it in the background, with the same conversation${s.rc ? ' and Remote Control' : ''}.`,
           `<button class="btn primary" data-act="take" data-leaf="${l.id}">${ic('session', 'sm')} Open it here</button>`, s.ui);
@@ -330,10 +402,19 @@ function makeBody(l: Leaf, key: string): Body {
       el.innerHTML = card('Session not found', 'It may have been removed. Pick another from the left.', `<button class="btn" data-act="emptyhere" data-leaf="${l.id}">Choose something else</button>`);
     }
   } else if (v.k === 'term') {
-    if (termOf(v.id)) {
+    const ti = termOf(v.id);
+    if (ti) {
+      if (!v.host) { v.host = ti.host; v.cwd = ti.cwd; save(); }
+      const ld = loader(el, 'Connecting…');
       b.tv = new TermView(v.id);
+      b.tv.onFirstData = () => ld.done();
+      setTimeout(() => ld.done(), 3000); // a quiet shell may have printed nothing yet
       b.tv.onExit = () => { /* the sidebar shows it exited */ };
-      el.append(b.tv.el);
+      el.prepend(b.tv.el);
+    } else if (S && v.host && hostOf(v.host)?.reachable) {
+      // swarmroom restarted (terminals live in its process): open a new shell in the same place
+      loader(el, `Reopening a terminal on ${hostOf(v.host)?.name ?? v.host}…`);
+      void openShell(v.host, v.cwd).then(t => { if (t) { v.id = t.id; save(); refreshPanes(); } });
     } else if (S) {
       el.innerHTML = card('Terminal closed', 'This terminal no longer exists (closed, or swarmroom restarted).', `<button class="btn primary" data-act="emptyhere" data-leaf="${l.id}">Choose something else</button>`);
     } else el.innerHTML = '<div class="loadingterm"><span class="spinner"></span></div>';
@@ -371,7 +452,7 @@ function bodyFor(l: Leaf): Body {
   return b;
 }
 function gcBodies() {
-  const live = new Set(leaves().map(l => l.id));
+  const live = new Set(allLeaves().map(l => l.id));
   for (const [id, b] of bodies) if (!live.has(id)) { b.dispose(); bodies.delete(id); }
 }
 function focusBody(id: string) { requestAnimationFrame(() => bodies.get(id)?.tv?.focus()); }
@@ -438,21 +519,30 @@ function fullEl(app: 'pad' | 'hive') {
   d.append(body);
   return d;
 }
-function renderStage() {
+// The stage keeps one container per workspace that has been shown. Switching only hides and
+// shows containers, so terminals keep streaming and embedded pages (promptpad, hivewire) are
+// not reloaded. Only the current workspace is rebuilt when its layout changes.
+function wsBox(key: string): HTMLElement {
   const st = $('#stage')!;
-  // detach persistent bodies first so replaceChildren does not destroy them
-  for (const b of bodies.values()) b.el.remove();
-  if (full) { st.replaceChildren(fullEl(full)); }
-  else {
-    const m = maxed ? findLeaf(maxed) : null;
-    st.replaceChildren(m ? paneEl(m) : nodeEl(layout));
-  }
+  let box = $$('.wsbox', st).find(b => b.dataset.ws === key);
+  if (!box) { box = document.createElement('div'); box.className = 'wsbox'; box.dataset.ws = key; st.append(box); }
+  return box;
+}
+function renderStage() {
+  const box = wsBox(current);
+  for (const l of leaves()) bodies.get(l.id)?.el.remove(); // detach so rebuilding does not destroy them
+  const m = maxed ? findLeaf(maxed) : null;
+  box.replaceChildren(m ? paneEl(m) : nodeEl(layout));
+  for (const b of $$('.wsbox', $('#stage')!)) b.hidden = b.dataset.ws !== current || !!full;
+  for (const b of $$('.wsbox', $('#stage')!)) if (b.dataset.ws !== current && !workspaces[b.dataset.ws!]) b.remove();
+  $('#stage > .full')?.remove();
+  if (full) $('#stage')!.append(fullEl(full));
   gcBodies();
   save();
 }
 /** Cheap refresh after a poll: headers, and only bodies whose state changed. */
 function refreshPanes() {
-  for (const sec of $$('.pane', $('#stage')!)) {
+  for (const sec of $$('.pane', wsBox(current))) {
     const l = findLeaf(sec.dataset.leaf!);
     if (!l) continue;
     const head = $('.phead', sec)!;
@@ -460,8 +550,10 @@ function refreshPanes() {
     if (head.dataset.h !== html) { head.innerHTML = html; head.dataset.h = html; }
     const b = bodies.get(l.id);
     if (!b || b.key !== bodyKey(l.v)) {
+      // bodyFor disposes the old body (taking its element out), so put the new one in explicitly
       const nb = bodyFor(l);
-      if (b) b.el.replaceWith(nb.el); else sec.append(nb.el);
+      for (const old of $$(':scope > .pbody', sec)) if (old !== nb.el) old.replaceWith();
+      if (nb.el.parentElement !== sec) sec.append(nb.el);
     }
   }
 }
@@ -626,9 +718,11 @@ function newSession(prompt = '', hostId?: string) {
     const req = { host, cwd: val('#nsDir'), name: val('#nsName'), model: val('#nsModel'), permissionMode: val('#nsPerm'), remoteControl: rc, prompt: val('#nsPrompt') };
     try {
       const r = await api.newSession(req);
-      pending.set(host + '|' + r.id, Date.now());
+      btn.innerHTML = '<span class="spinner"></span> Waiting for the session…';
+      let s: Session | null = null;
+      for (let i = 0; i < 30 && !s; i++) { await poll(true); s = findSession(host, r.id); if (!s) await new Promise(res => setTimeout(res, 700)); }
       closeVeil();
-      showIn({ k: 'session', host, id: r.id });
+      if (s) switchTo(wsKeyOf(s)); else toast('Started; it will appear in the sidebar in a moment');
       toast(`Started ${esc(req.name || r.id)} on ${esc(hostOf(host)?.name)}${rc ? ' · Remote Control on' : ''}`);
       poll();
     } catch (e) {
@@ -731,7 +825,15 @@ document.addEventListener('click', async e => {
     case 'side': e.stopPropagation(); showIn({ k: 'session', host, id }, 'right'); break;
     case 'smenu': e.stopPropagation(); sessionMenu(t, host, id); break;
     case 'hmenu': e.stopPropagation(); hostMenu(t, id); break;
-    case 'openterm': if (target.closest('[data-act="sideterm"],[data-act="killterm"]')) return; showIn({ k: 'term', id }); break;
+    case 'openterm': {
+      if (target.closest('[data-act="sideterm"],[data-act="killterm"]')) return;
+      stash();
+      const where = Object.entries(workspaces).find(([, w]) => leaves(w.layout).some(l => l.v.k === 'term' && l.v.id === id));
+      if (where) { switchTo(where[0]); const l = leaves().find(x => x.v.k === 'term' && x.v.id === id); if (l) { focus = l.id; renderAll(); focusBody(l.id); } }
+      else showIn({ k: 'term', id });
+      break;
+    }
+    case 'home': switchTo('home'); break;
     case 'sideterm': showIn({ k: 'term', id }, 'right'); break;
     case 'killterm': await api.killTerm(id).catch(() => {}); poll(); break;
     case 'togglehost': {
@@ -777,10 +879,11 @@ document.addEventListener('click', async e => {
       else l.v = host && id ? { k: 'hive', host, id } : { k: 'hive' };
       focus = l.id; renderAll(); focusBody(l.id); break;
     }
-    case 'fillsess': { const l = findLeaf(t.dataset.leaf!)!; l.v = { k: 'session', host, id }; wantTake.add(host + '|' + id); focus = l.id; renderAll(); focusBody(l.id); break; }
+    case 'fillsess': { const l = findLeaf(t.dataset.leaf!)!; { const s = findSession(host, id); if (s) wantTake.add(wsKeyOf(s)); l.v = { k: 'session', host, id: s?.sessionId ?? id }; setTimeout(driveTakeovers); } focus = l.id; renderAll(); focusBody(l.id); break; }
     case 'emptyhere': { const l = findLeaf(t.dataset.leaf!)!; l.v = { k: 'empty' }; renderAll(); break; }
     case 'reattach': { const l = findLeaf(t.dataset.leaf!); if (l) { bodies.get(l.id)?.dispose(); bodies.delete(l.id); renderStage(); } break; }
     case 'take': { const l = findLeaf(t.dataset.leaf!); if (l?.v.k === 'session') { const s = findSession(l.v.host, l.v.id); if (s) takeOver(s); } break; }
+    case 'takenow': { const l = findLeaf(t.dataset.leaf!); if (l?.v.k === 'session') { const s = findSession(l.v.host, l.v.id); if (s) takeOver(s, true); } break; }
     case 'canceltake': takeovers.delete(takeKey(host, id)); refreshPanes(); break;
     case 'sact': sessionAction(host, id, t.dataset.verb as 'stop' | 'respawn' | 'rm'); break;
   }
@@ -833,26 +936,26 @@ function driveTakeovers() {
     if (!s || s.kind === 'background' || !s.running || s.ui === 'loggedout' || s.ui === 'offline') continue;
     const k = takeKey(s.host, s.sessionId);
     const t = takeovers.get(k);
-    const asked = wantTake.has(l.v.host + '|' + l.v.id);
+    const asked = wantTake.has(wsKeyOf(s));
     if ((asked && !t) || (t?.state === 'waiting' && s.status !== 'busy')) {
-      wantTake.delete(l.v.host + '|' + l.v.id);
+      wantTake.delete(wsKeyOf(s));
       takeOver(s);
     }
   }
 }
 let polling = false;
-async function poll() {
-  if (polling) return;
+async function poll(force = false) {
+  if (polling && !force) return;
   polling = true;
   try {
     const first = !S;
     S = await api.state();
     for (const [k, t] of pending) if (Date.now() - t > 60000 || findSession(k.split('|')[0], k.split('|')[1])) pending.delete(k);
     if (first) {
-      // a fresh install: show the most interesting session instead of an empty pane
-      if (layout.t === 'leaf' && layout.v.k === 'empty') {
+      // first visit on this device: open the most interesting session instead of an empty pane
+      if (current === 'home' && Object.keys(workspaces).length <= 1 && layout.t === 'leaf' && layout.v.k === 'empty') {
         const s = allSessions().find(x => x.kind === 'background' && x.running);
-        if (s) layout.v = { k: 'session', host: s.host, id: s.id };
+        if (s) { stash(); load(wsKeyOf(s)); }
       }
       renderAll();
     } else {
@@ -864,6 +967,4 @@ async function poll() {
 }
 
 document.documentElement.dataset.theme = theme;
-renderAll();
-poll();
-setInterval(poll, 2000);
+loadUI().then(() => { renderAll(); poll(); setInterval(poll, 2000); });

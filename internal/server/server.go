@@ -6,9 +6,12 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -42,6 +45,7 @@ type Server struct {
 	titlesAt  map[string]time.Time
 	takeovers map[string]bool // host|sessionId being taken over
 	kick      chan struct{}
+	uiMu      sync.Mutex
 }
 
 // New builds a server and starts polling hosts.
@@ -132,6 +136,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/hosts", s.addHost)
 	mux.HandleFunc("DELETE /api/hosts", s.delHost)
 	mux.HandleFunc("PUT /api/settings", s.settings)
+	mux.HandleFunc("GET /api/ui", s.getUI)
+	mux.HandleFunc("PUT /api/ui", s.putUI)
 	mux.Handle("/hivewire/", http.StripPrefix("/hivewire", s.hive))
 	mux.Handle("/promptpad/", http.StripPrefix("/promptpad", s.pad))
 	sub, _ := fs.Sub(dist, "dist")
@@ -264,7 +270,10 @@ func (s *Server) sessionAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Host, SessionID string }
+	var req struct {
+		Host, SessionID string
+		Force           bool // take over even in the middle of a turn
+	}
 	if err := decode(r, &req); err != nil {
 		fail(w, 400, err)
 		return
@@ -297,7 +306,7 @@ func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { s.mu.Lock(); delete(s.takeovers, key); s.mu.Unlock() }()
-	if sess.Kind != "background" && sess.Status == "busy" {
+	if sess.Kind != "background" && sess.Status == "busy" && !req.Force {
 		fail(w, 409, errors.New("the session is in the middle of a turn"))
 		return
 	}
@@ -487,6 +496,44 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// The UI's own state (each session's workspace: its splits, terminals and panes) is kept here
+// rather than in one browser, so it survives restarts and is the same on every device. It is an
+// opaque JSON document owned by the web UI.
+func (s *Server) uiPath() string { return filepath.Join(config.Dir(), "ui.json") }
+
+func (s *Server) getUI(w http.ResponseWriter, r *http.Request) {
+	s.uiMu.Lock()
+	b, err := os.ReadFile(s.uiPath())
+	s.uiMu.Unlock()
+	if err != nil {
+		b = []byte("{}")
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(b)
+}
+
+func (s *Server) putUI(w http.ResponseWriter, r *http.Request) {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+	if err != nil || !json.Valid(b) {
+		fail(w, 400, errors.New("expected a JSON document"))
+		return
+	}
+	s.uiMu.Lock()
+	defer s.uiMu.Unlock()
+	tmp := s.uiPath() + ".tmp"
+	if err := os.MkdirAll(filepath.Dir(tmp), 0o700); err == nil {
+		if err = os.WriteFile(tmp, b, 0o600); err == nil {
+			err = os.Rename(tmp, s.uiPath())
+		}
+		if err != nil {
+			fail(w, 500, err)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // LogRequests wraps h with simple error logging (kept quiet by default).

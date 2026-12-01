@@ -21,7 +21,7 @@ const active = `[
 ]`
 
 const files = `{"pid":10,"sessionId":"e6ee6b6e-1111","bridgeSessionId":"session_x"}
-{"pid":11,"sessionId":"abcdef12-2222"}
+{"pid":11,"sessionId":"abcdef12-2222","status":"busy"}
 {broken
 {"pid":13,"sessionId":"55443322-4444","bridgeSessionId":"session_y"}
 `
@@ -87,5 +87,15 @@ func TestArgs(t *testing.T) {
 	}
 	if _, err := (NewSession{Model: "opus; rm -rf /"}).Args(); err == nil {
 		t.Fatal("unsafe model accepted")
+	}
+}
+
+// A session dropped to a shell is reported busy by `claude agents` but is not in a turn.
+func TestShellIsNotBusy(t *testing.T) {
+	act := `[{"pid":11,"sessionId":"abcdef12-2222","kind":"interactive","status":"busy"}]`
+	files := `{"pid":11,"sessionId":"abcdef12-2222","status":"shell"}`
+	got := Merge("h", []byte(act), []byte(act), []byte(files), true)
+	if len(got) != 1 || got[0].Status != "idle" || got[0].UI != "idle" || got[0].WaitingFor != "shell" {
+		t.Fatalf("%+v", got)
 	}
 }

@@ -29,3 +29,20 @@ img.logo{width:26px;height:26px;border-radius:8px;display:block}
 .errtext{color:var(--bad)}
 .appbtn .glyph:has(.appimg){background:none}
 .appbtn .glyph .appimg{width:30px;height:30px;border-radius:7px}
+.loadingterm{z-index:3;background:var(--term)}
+.ldcard{display:flex;flex-direction:column;align-items:center;gap:10px;max-width:440px;padding:0 20px;text-align:center}
+.ldrow{display:flex;align-items:center;gap:10px;color:var(--muted)}
+.ldsec{font:11px var(--mono);color:var(--faint)}
+.ldbar{width:220px;height:3px;border-radius:3px;background:var(--border);overflow:hidden;position:relative}
+.ldbar i{position:absolute;inset:0 auto 0 0;width:35%;border-radius:3px;background:var(--accent);animation:ldmove 1.3s ease-in-out infinite}
+@keyframes ldmove{0%{left:-35%}100%{left:100%}}
+.wsbox{flex:1;display:flex;min-width:0;min-height:0}
+.wsbox[hidden]{display:none}
+.wsbox>.split,.wsbox>.pane{flex:1}
+#stage{position:relative}
+#stage>.full{position:absolute;inset:8px;z-index:5}
+.brandbtn{display:flex;align-items:center;gap:10px;padding:2px 4px;margin:-2px -4px;border-radius:8px}
+.brandbtn:hover{background:var(--hover)}
+/* Panes never shrink to nothing however deep the splits go. */
+.split.row>.cell{min-width:140px}
+.split.col>.cell{min-height:90px}
