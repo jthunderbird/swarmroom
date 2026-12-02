@@ -180,6 +180,34 @@ func dialAndUpgrade(dial func() (*agent.Client, error), want, bin string) (*agen
 	if !shouldUpgrade(hi, want, agent.Release) {
 		return c, hi.Version, nil
 	}
+	if stuckUpgrade(hi) {
+		// Its upgrade code waits on itself forever and freezes every terminal. Never ask it to
+		// upgrade: replace it only when it holds nothing (a fresh agent of this build starts on
+		// the next connect); otherwise keep using it until its terminals have ended.
+		l, err := c.List()
+		busy := err != nil
+		for _, i := range l {
+			busy = busy || i.Alive
+		}
+		if busy {
+			log.Printf("agent %s (%s) cannot be upgraded in place; it keeps running until its terminals end", hi.Version, hi.Release)
+			return c, hi.Version, nil
+		}
+		log.Printf("agent %s (%s) holds no terminals: restarting it as %s", hi.Version, hi.Release, want)
+		_ = c.Shutdown()
+		c.Close()
+		for i := 0; i < 50; i++ {
+			time.Sleep(100 * time.Millisecond)
+			if c, err = dial(); err != nil {
+				continue
+			}
+			if hi, err = c.Hello(); err == nil && !stuckUpgrade(hi) {
+				return c, hi.Version, nil
+			}
+			c.Close()
+		}
+		return nil, "", fmt.Errorf("agent did not come back after restarting: %v", err)
+	}
 	if strings.HasPrefix(bin, "$HOME/") {
 		// the agent resolves paths itself; give it an absolute one
 		r, err := c.Run([]string{"sh", "-c", `printf %s "$HOME"`}, "", 10*time.Second)
@@ -222,6 +250,16 @@ func shouldUpgrade(hi agent.Hello, want, release string) bool {
 		return true
 	}
 	return compareRelease(hi.Release, release) < 0
+}
+
+// stuckUpgrade: Linux and macOS agents of v0.0.13 and v0.0.14 deadlock when asked to upgrade
+// in place (they close the browser pane's browser while holding their own lock).
+func stuckUpgrade(hi agent.Hello) bool {
+	if hi.OS == "windows" {
+		return false // Windows agents upgrade by exiting when idle, which never had the bug
+	}
+	r := strings.SplitN(hi.Release, "-", 2)[0]
+	return r == "v0.0.13" || r == "v0.0.14"
 }
 
 // compareRelease orders release strings like v0.0.12 or v0.0.12-3-gabcdef (git describe).
