@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"github.com/jthunderbird/swarmroom/internal/usage"
 	"io"
 	"io/fs"
 	"log"
@@ -46,7 +47,8 @@ type Server struct {
 	mu        sync.Mutex
 	snaps     map[string]claude.Snapshot
 	titlesAt  map[string]time.Time
-	takeovers map[string]bool // host|sessionId being taken over
+	tools     map[string][]usage.Tool // per host: coding tools installed there and their plan usage
+	takeovers map[string]bool         // host|sessionId being taken over
 	harn      map[string]harness.Result
 	ocAt      map[string]time.Time // last OpenCode session list per host
 	kick      chan struct{}
@@ -70,8 +72,9 @@ func (s *Server) allHosts() []hosts.Host {
 
 // New builds a server and starts polling hosts.
 func New(cfg *config.Store, h *hive.Hive, p *pad.Pad) *Server {
-	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, harn: map[string]harness.Result{}, ocAt: map[string]time.Time{}, takeovers: map[string]bool{}, passwords: map[string]string{}, kick: make(chan struct{}, 1)}
+	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, tools: map[string][]usage.Tool{}, harn: map[string]harness.Result{}, ocAt: map[string]time.Time{}, takeovers: map[string]bool{}, passwords: map[string]string{}, kick: make(chan struct{}, 1)}
 	go s.pollLoop()
+	go s.toolsLoop()
 	return s
 }
 
@@ -142,6 +145,41 @@ func (s *Server) pollLoop() {
 	}
 }
 
+func nonNil(t []usage.Tool) []usage.Tool {
+	if t == nil {
+		return []usage.Tool{}
+	}
+	return t
+}
+
+// toolsLoop keeps each host's list of coding tools and their plan usage fresh: this computer's
+// directly, a remote host's through its agent (which reads that host's own files).
+func (s *Server) toolsLoop() {
+	for {
+		for _, h := range s.allHosts() {
+			go func(h hosts.Host) {
+				var t []usage.Tool
+				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+				defer cancel()
+				if h.Local() {
+					t = usage.Collect(ctx)
+				} else if c := s.connectedAgent(h.ID); c != nil {
+					var err error
+					if t, err = c.Tools(); err != nil {
+						return // an older agent without this: keep what we had
+					}
+				} else {
+					return
+				}
+				s.mu.Lock()
+				s.tools[h.ID] = t
+				s.mu.Unlock()
+			}(h)
+		}
+		time.Sleep(20 * time.Second)
+	}
+}
+
 func (s *Server) poke() {
 	select {
 	case s.kick <- struct{}{}:
@@ -158,6 +196,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sessions", s.newSession)
 	mux.HandleFunc("POST /api/sessions/action", s.sessionAction)
 	mux.HandleFunc("POST /api/sessions/takeover", s.takeOver)
+	mux.HandleFunc("POST /api/sessions/rc", s.remoteControl)
+	mux.HandleFunc("GET /api/fs/list", s.fsList)
+	mux.HandleFunc("POST /api/fs/op", s.fsOp)
+	mux.HandleFunc("GET /api/fs/get", s.fsGet)
+	mux.HandleFunc("PUT /api/fs/put", s.fsPut)
+	mux.HandleFunc("POST /api/fs/copy", s.fsCopy)
 	mux.HandleFunc("POST /api/terms", s.newTerm)
 	mux.HandleFunc("DELETE /api/terms", s.killTerm)
 	mux.HandleFunc("GET /api/ws", s.ws)
@@ -227,6 +271,8 @@ type hostState struct {
 	Local      bool   `json:"local"`
 	claude.Snapshot
 	Polled bool `json:"polled"`
+	// Tools are the coding tools installed on the host (Claude Code, Codex, ...) and their plan usage.
+	Tools []usage.Tool `json:"tools"`
 	// Agent is true when swarmroom's agent there is connected (remote hivewire needs it).
 	Agent bool `json:"agent"`
 }
@@ -258,7 +304,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		h.Password = "" // never sent to the browser
 		low := strings.ToLower(snap.Error)
 		needs := !snap.Reachable && ok && (strings.Contains(low, "permission denied") || strings.Contains(low, "authentication"))
-		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok, Agent: s.connectedAgent(h.ID) != nil})
+		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok, Agent: s.connectedAgent(h.ID) != nil, Tools: nonNil(s.tools[h.ID])})
 	}
 	s.mu.Unlock()
 	terms := append(s.terms.List(), aterms...)
@@ -359,6 +405,7 @@ func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Host, SessionID string
 		Force           bool // take over even in the middle of a turn
+		RC              bool // and turn Remote Control on
 	}
 	if err := decode(r, &req); err != nil {
 		fail(w, 400, err)
@@ -392,6 +439,9 @@ func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { s.mu.Lock(); delete(s.takeovers, key); s.mu.Unlock() }()
+	if req.RC {
+		sess.RC = true // the session comes back up with Remote Control
+	}
 	if sess.Kind != "background" && sess.Status == "busy" && !req.Force {
 		fail(w, 409, errors.New("the session is in the middle of a turn"))
 		return
@@ -435,6 +485,55 @@ func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
 	}
 	s.poke()
 	writeJSON(w, map[string]string{"id": id})
+}
+
+// remoteControl turns Remote Control on in a Claude Code session that runs in swarmroom's agent,
+// by typing /remote-control into its terminal. Any other session is taken over with Remote
+// Control instead (takeover with rc).
+func (s *Server) remoteControl(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Host, SessionID string }
+	if err := decode(r, &req); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	s.mu.Lock()
+	var sess *claude.Session
+	for _, x := range s.snaps[req.Host].Sessions {
+		if x.SessionID == req.SessionID || x.ID == req.SessionID {
+			x := x
+			sess = &x
+		}
+	}
+	s.mu.Unlock()
+	if sess == nil || sess.Harness != "" {
+		fail(w, 404, errors.New("not a Claude Code session"))
+		return
+	}
+	_, held := s.agentTerms()
+	_, aid, ok := splitAgentID(held[req.Host][sess.PID])
+	c := s.connectedAgent(req.Host)
+	if !ok || c == nil || !sess.Running {
+		fail(w, 409, errors.New("the session does not run in swarmroom's agent: take it over with Remote Control instead"))
+		return
+	}
+	if sess.UI == "working" {
+		fail(w, 409, errors.New("the session is in the middle of a turn: try again when it finishes"))
+		return
+	}
+	st, err := c.Attach(aid, 0, 0)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	_, err = st.Write([]byte("/remote-control\r"))
+	time.Sleep(300 * time.Millisecond)
+	st.Close()
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	s.poke()
+	writeJSON(w, map[string]bool{"ok": true})
 }
 
 func (s *Server) newTerm(w http.ResponseWriter, r *http.Request) {

@@ -9,10 +9,13 @@ export interface Session {
   harness?: 'codex' | 'opencode' | 'omp'; // absent for Claude Code
   conversation?: string; // a harness session's own id, once it has one
 }
+export interface UsageWindow { label: string; pct: number; resetsAt: number }
+export interface Tool { id: string; name: string; version?: string; signedIn: boolean; plan?: string; windows?: UsageWindow[]; estimated?: boolean }
 export interface HostState {
   id: string; name: string; ssh?: string; local: boolean; polled: boolean; auth: string; needsLogin: boolean;
   reachable: boolean; error?: string; noClaude?: boolean; loggedIn: boolean; version?: string; latencyMs: number;
   agent: boolean; // swarmroom's agent there is connected
+  tools?: Tool[]; // coding tools installed on the host, with plan usage when there is some
   sessions: Session[];
 }
 export interface TermInfo { id: string; host: string; kind: 'shell' | 'attach'; session?: string; title: string; cwd?: string; alive: boolean; started: string; viewers: number; mine?: boolean }
@@ -38,7 +41,8 @@ export const api = {
   state: () => call<State>('GET', '/api/state'),
   newSession: (b: { host: string; harness?: string; cwd: string; name: string; model: string; permissionMode: string; remoteControl: boolean; prompt: string }) =>
     call<{ id: string; term?: string }>('POST', '/api/sessions', b),
-  takeOver: (host: string, sessionId: string, force = false) => call<{ id: string; term?: string }>('POST', '/api/sessions/takeover', { host, sessionId, force }),
+  takeOver: (host: string, sessionId: string, force = false, rc = false) => call<{ id: string; term?: string }>('POST', '/api/sessions/takeover', { host, sessionId, force, rc }),
+  remoteControl: (host: string, sessionId: string) => call('POST', '/api/sessions/rc', { host, sessionId }),
   action: (host: string, id: string, verb: 'stop' | 'respawn' | 'rm') => call('POST', '/api/sessions/action', { host, id, verb }),
   newTerm: (b: { host: string; kind: 'shell' | 'attach'; cwd?: string; session?: string; cols?: number; rows?: number }) =>
     call<TermInfo>('POST', '/api/terms', b),

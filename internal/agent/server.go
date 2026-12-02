@@ -17,6 +17,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jthunderbird/swarmroom/internal/fsx"
+	"github.com/jthunderbird/swarmroom/internal/usage"
 	"io"
 	"log"
 	"net"
@@ -355,6 +357,50 @@ func (a *agent) serveStream(st net.Conn) {
 		}
 	case "run":
 		reply(st, run(r))
+	case "fsls":
+		l, err := fsx.List(r.Dir)
+		if err != nil {
+			replyErr(st, err)
+		} else {
+			reply(st, l)
+		}
+	case "fsop":
+		var err error
+		switch {
+		case len(r.Cmd) == 1 && r.Cmd[0] == "mkdir":
+			err = fsx.Mkdir(r.Dir)
+		case len(r.Cmd) == 1 && r.Cmd[0] == "rename":
+			err = fsx.Rename(r.Dir, r.To)
+		case len(r.Cmd) == 1 && r.Cmd[0] == "rm":
+			err = fsx.Remove(r.Dir)
+		default:
+			err = errors.New("unknown file operation")
+		}
+		if err != nil {
+			replyErr(st, err)
+		} else {
+			reply(st, map[string]any{"ok": true})
+		}
+	case "fsget":
+		dir, size, err := fsx.Stat(r.Dir)
+		if err != nil {
+			replyErr(st, err)
+			break
+		}
+		reply(st, map[string]any{"ok": true, "dir": dir, "size": size})
+		if err := fsx.WriteTo(st, r.Dir); err != nil {
+			log.Printf("fsget %s: %v", r.Dir, err)
+		}
+	case "fsput":
+		if err := fsx.Create(r.Dir, br, r.Size, r.Overwrite, r.Mtime); err != nil {
+			replyErr(st, err)
+		} else {
+			reply(st, map[string]any{"ok": true})
+		}
+	case "tools":
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		reply(st, map[string]any{"tools": usage.Collect(ctx)})
+		cancel()
 	case "upgrade":
 		if len(r.Cmd) != 1 {
 			replyErr(st, errors.New("upgrade needs the new binary"))

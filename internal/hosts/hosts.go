@@ -94,6 +94,7 @@ func (h Host) sshArgs(tty, batch bool) []string {
 func (h Host) Script(ctx context.Context, script string) *exec.Cmd {
 	args := append(h.sshArgs(false, true), "sh -c "+Quote(remotePath+script))
 	c := exec.CommandContext(ctx, "ssh", args...)
+	NoWindow(c) // swarmroom.exe has no console: without this every ssh flashes a window
 	if env := h.Env(); env != nil {
 		c.Env = append(os.Environ(), env...)
 	}

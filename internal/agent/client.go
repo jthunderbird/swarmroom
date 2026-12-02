@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jthunderbird/swarmroom/internal/fsx"
+	"github.com/jthunderbird/swarmroom/internal/usage"
 	"io"
 	"net"
 	"os/exec"
@@ -162,6 +164,72 @@ func (c *Client) Run(cmd []string, stdin string, timeout time.Duration) (RunResu
 	var r RunResult
 	err := c.call(Req{Op: "run", Cmd: cmd, Stdin: stdin, Timeout: int(timeout / time.Second)}, &r)
 	return r, err
+}
+
+// Tools lists the coding tools installed on the agent's computer and their plan usage.
+func (c *Client) Tools() ([]usage.Tool, error) {
+	var r struct {
+		Tools []usage.Tool `json:"tools"`
+	}
+	err := c.call(Req{Op: "tools"}, &r)
+	return r.Tools, err
+}
+
+// FsList lists a folder on the agent's computer.
+func (c *Client) FsList(path string) (fsx.Listing, error) {
+	var l fsx.Listing
+	err := c.call(Req{Op: "fsls", Dir: path}, &l)
+	return l, err
+}
+
+// FsOp makes (mkdir), renames (rename, to) or deletes (rm) a file or folder there.
+func (c *Client) FsOp(verb, path, to string) error {
+	return c.call(Req{Op: "fsop", Cmd: []string{verb}, Dir: path, To: to}, nil)
+}
+
+// FsGet streams a file there, or a folder as a zip. Close the reader when done.
+func (c *Client) FsGet(path string) (rc io.ReadCloser, dir bool, size int64, err error) {
+	st, br, line, err := c.open(Req{Op: "fsget", Dir: path})
+	if err != nil {
+		return nil, false, 0, err
+	}
+	var h struct {
+		Error string `json:"error"`
+		Dir   bool   `json:"dir"`
+		Size  int64  `json:"size"`
+	}
+	if json.Unmarshal(line, &h) != nil || h.Error != "" {
+		st.Close()
+		return nil, false, 0, errors.New(h.Error)
+	}
+	return &attached{Conn: st, r: br}, h.Dir, h.Size, nil
+}
+
+// FsPut writes size bytes from r to a file there.
+func (c *Client) FsPut(path string, r io.Reader, size int64, overwrite bool, mtime int64) error {
+	st, err := c.sess.Open()
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	b, _ := json.Marshal(Req{Op: "fsput", Dir: path, Size: size, Overwrite: overwrite, Mtime: mtime})
+	if _, err := st.Write(append(b, '\n')); err != nil {
+		return err
+	}
+	if _, err := io.Copy(st, io.LimitReader(r, size)); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(st).ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	var e struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(line, &e) == nil && e.Error != "" {
+		return errors.New(e.Error)
+	}
+	return nil
 }
 
 // Upgrade replaces the agent with bin in place (unix). The connection drops when it works;

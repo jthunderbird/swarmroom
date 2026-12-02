@@ -218,3 +218,48 @@ func TestOSCFilter(t *testing.T) {
 		t.Fatalf("filter = %q title %q", out, f.Title)
 	}
 }
+
+func TestFiles(t *testing.T) {
+	c := startAgent(t)
+	d := t.TempDir()
+	if err := c.FsPut(filepath.Join(d, "sub", "a.txt"), strings.NewReader("hello world"), 11, false, 1700000000); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.FsPut(filepath.Join(d, "sub", "a.txt"), strings.NewReader("hello world"), 11, false, 0); err == nil {
+		t.Fatal("replaced without overwrite")
+	}
+	l, err := c.FsList(filepath.Join(d, "sub"))
+	if err != nil || len(l.Entries) != 1 || l.Entries[0].Name != "a.txt" || l.Entries[0].Size != 11 {
+		t.Fatalf("%+v %v", l, err)
+	}
+	rc, dir, size, err := c.FsGet(filepath.Join(d, "sub", "a.txt"))
+	if err != nil || dir || size != 11 {
+		t.Fatal(dir, size, err)
+	}
+	b, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(b) != "hello world" {
+		t.Fatalf("got %q", b)
+	}
+	rc, dir, _, err = c.FsGet(filepath.Join(d, "sub"))
+	if err != nil || !dir {
+		t.Fatal(dir, err)
+	}
+	z, _ := io.ReadAll(rc)
+	rc.Close()
+	if len(z) < 50 || string(z[:2]) != "PK" {
+		t.Fatalf("not a zip: %d bytes", len(z))
+	}
+	if err := c.FsOp("rename", filepath.Join(d, "sub", "a.txt"), filepath.Join(d, "sub", "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.FsOp("rm", filepath.Join(d, "sub"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.FsList(filepath.Join(d, "sub")); err == nil {
+		t.Fatal("folder still there")
+	}
+	if _, _, _, err := c.FsGet(filepath.Join(d, "nope")); err == nil {
+		t.Fatal("missing file did not fail")
+	}
+}
