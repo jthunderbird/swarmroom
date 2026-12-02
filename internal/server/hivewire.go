@@ -44,10 +44,11 @@ func (s *Server) remoteHive(w http.ResponseWriter, r *http.Request) {
 	r2 := r.Clone(r.Context())
 	r2.URL.Path = "/" + path
 	r2.URL.RawPath = ""
-	s.hiveProxy(id).ServeHTTP(w, r2)
+	s.agentProxy(id).ServeHTTP(w, r2)
 }
 
-func (s *Server) hiveProxy(id string) *httputil.ReverseProxy {
+// agentProxy forwards HTTP (and websockets) to the agent on host id: hivewire and the browser pane.
+func (s *Server) agentProxy(id string) *httputil.ReverseProxy {
 	s.hp.mu.Lock()
 	defer s.hp.mu.Unlock()
 	if s.hp.m == nil {
