@@ -50,7 +50,7 @@ The Files button opens a file browser for this computer or any host (pick it at 
 
 ### Browser panes
 
-A Browser pane shows web pages inside swarmroom. The browser runs on the computer swarmroom runs on, so `localhost:3000` is that computer's dev server even when you are looking from a phone or another PC. It uses the Chrome, Edge or Chromium installed there; if there is none, the pane offers to download Chromium (Google's Chrome for Testing build, about 100 MB, kept in swarmroom's cache folder). Links that open a new tab open in the same pane. Ctrl+C copies the page's selection to your clipboard and Ctrl+V pastes into the page.
+A Browser pane shows web pages from one host, picked like Files (from a session's pane it is that session's host). The browser runs on that host, inside swarmroom's agent there, and its screen streams into the pane, so `localhost:3000` is that host's dev server or container even when you are looking from a phone or another PC. It uses the Chrome, Edge or Chromium installed on the host; if there is none, the pane offers to download Chromium there (Google's Chrome for Testing build, about 100 MB). Links that open a new tab open in the same pane. Ctrl+C copies the page's selection to your clipboard and Ctrl+V pastes into the page. The button at the right of the address bar fills the window with the pane and brings it back.
 
 ### Tools and plan usage
 
@@ -111,9 +111,8 @@ swarmroom stores nothing about the sessions themselves: the tools own them, and 
 | `ssh/id_ed25519` | swarmroom's own SSH key, created when you first choose to install it on a host |
 | `ui.json` | Each session's workspace: its splits and panes |
 | `promptpad/files/`, `promptpad/kv.json` | promptpad's workspace files, settings, GitHub sign-in and sync state |
-| `browser/` | The browser pane's profile (cookies and logins of the sites you open there) |
 
-Each host's agent keeps its socket, log and a list of what it holds in `~/.swarmroom/` (`%LOCALAPPDATA%\swarmroom` on Windows).
+Each host's agent keeps its socket, log and a list of what it holds in `~/.swarmroom/` (`%LOCALAPPDATA%\swarmroom` on Windows), and there the browser pane's profile (`browser-profile/`, the cookies and logins of sites opened in it) and a downloaded Chromium (`browser/`).
 
 ## Developing
 

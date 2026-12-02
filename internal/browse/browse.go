@@ -350,8 +350,14 @@ type event struct {
 }
 
 type viewer struct {
-	out chan []byte // a frame (jpeg)
+	out chan frame  // a frame (jpeg)
 	txt chan []byte // a JSON message
+}
+
+// frame is one screenshot on its way to a viewer; sent is marked done once it is written.
+type frame struct {
+	b    []byte
+	sent *sync.WaitGroup
 }
 
 // Tab is one browser tab, shown in one pane (and on every device showing that pane).
@@ -366,6 +372,7 @@ type Tab struct {
 	frame           []byte
 	url, title      string
 	back, fwd, busy bool
+	errURL, errText string // the last page that could not be loaded, and why
 	w, h            int
 	dpr             float64
 	casting, ended  bool
@@ -399,30 +406,46 @@ func (t *Tab) end() {
 }
 
 func (t *Tab) state() []byte {
-	b, _ := json.Marshal(map[string]any{"t": "state", "url": t.url, "title": t.title, "back": t.back, "fwd": t.fwd, "busy": t.busy})
+	m := map[string]any{"t": "state", "url": t.url, "title": t.title, "back": t.back, "fwd": t.fwd, "busy": t.busy, "where": hostname}
+	if t.errText != "" {
+		m["err"], m["errURL"] = t.errText, t.errURL
+	}
+	b, _ := json.Marshal(m)
 	return b
 }
 
-func (t *Tab) broadcast(b []byte, frame bool) {
+func (t *Tab) broadcast(b []byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for v := range t.viewers {
-		ch := v.txt
-		if frame {
-			ch = v.out
-		}
 		select {
-		case ch <- b:
-		default: // a slow viewer skips frames; the next one replaces it anyway
+		case v.txt <- b:
+		default:
 		}
 	}
+}
+
+// sendFrame hands a frame to every viewer; the result is done when all have written it.
+func (t *Tab) sendFrame(b []byte) *sync.WaitGroup {
+	wg := &sync.WaitGroup{}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for v := range t.viewers {
+		wg.Add(1)
+		select {
+		case v.out <- frame{b, wg}:
+		default: // still busy with the last one: skip this frame (the next replaces it)
+			wg.Done()
+		}
+	}
+	return wg
 }
 
 func (t *Tab) sendState() {
 	t.mu.Lock()
 	b := t.state()
 	t.mu.Unlock()
-	t.broadcast(b, false)
+	t.broadcast(b)
 }
 
 // loop handles the tab's events one at a time.
@@ -438,19 +461,33 @@ func (t *Tab) loop() {
 			if json.Unmarshal(e.params, &p) != nil {
 				continue
 			}
+			b, err := base64.StdEncoding.DecodeString(p.Data)
+			if err != nil {
+				b = nil
+			}
+			var sent *sync.WaitGroup
+			if b != nil {
+				t.mu.Lock()
+				t.frame = b
+				t.mu.Unlock()
+				sent = t.sendFrame(b)
+			}
+			// The browser sends the next frame only after this one is acknowledged. Acknowledge
+			// it once the viewers have it: on a slow connection frames then come as fast as
+			// they can be shown, instead of piling up and lagging behind the page.
 			go func(id int) {
+				if sent != nil {
+					done := make(chan struct{})
+					go func() { sent.Wait(); close(done) }()
+					select {
+					case <-done:
+					case <-time.After(2 * time.Second):
+					}
+				}
 				c, cancel := context.WithTimeout(ctx, 5*time.Second)
 				_ = t.call(c, "Page.screencastFrameAck", map[string]any{"sessionId": id}, nil)
 				cancel()
 			}(p.SessionID)
-			b, err := base64.StdEncoding.DecodeString(p.Data)
-			if err != nil {
-				continue
-			}
-			t.mu.Lock()
-			t.frame = b
-			t.mu.Unlock()
-			t.broadcast(b, true)
 		case "Page.javascriptDialogOpening":
 			// nobody can answer a dialog in a headless browser: accept it so the page goes on
 			go func() {
@@ -470,6 +507,27 @@ func (t *Tab) loop() {
 				t.history(ctx)
 			}
 		case "Page.navigatedWithinDocument", "Page.frameNavigated":
+			if e.method == "Page.frameNavigated" {
+				// the browser's own error page (a link that failed) has unreachableUrl; any
+				// other page in the main frame clears a shown error
+				var p struct {
+					Frame struct {
+						ParentID       string `json:"parentId"`
+						UnreachableURL string `json:"unreachableUrl"`
+					} `json:"frame"`
+				}
+				if json.Unmarshal(e.params, &p) == nil && p.Frame.ParentID == "" {
+					t.mu.Lock()
+					if p.Frame.UnreachableURL != "" {
+						if t.errText == "" { // keep the reason Page.navigate gave
+							t.errURL, t.errText = p.Frame.UnreachableURL, "net::ERR_FAILED"
+						}
+					} else {
+						t.errURL, t.errText = "", ""
+					}
+					t.mu.Unlock()
+				}
+			}
 			t.history(ctx)
 		case "Runtime.bindingCalled":
 			var p struct {
@@ -532,8 +590,24 @@ func (t *Tab) history(ctx context.Context) {
 func (t *Tab) navigate(u string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_ = t.call(ctx, "Page.navigate", map[string]any{"url": u}, nil)
+	var r struct {
+		ErrorText string `json:"errorText"`
+	}
+	err := t.call(ctx, "Page.navigate", map[string]any{"url": u}, &r)
+	if err == nil && r.ErrorText == "" {
+		return
+	}
+	if r.ErrorText == "" {
+		r.ErrorText = err.Error()
+	}
+	t.mu.Lock()
+	t.errURL, t.errText = u, r.ErrorText
+	t.mu.Unlock()
+	t.sendState()
 }
+
+// hostname names this computer in the pane ("the browser runs on ...").
+var hostname = func() string { h, _ := os.Hostname(); return h }()
 
 func (t *Tab) go_(delta int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -573,7 +647,7 @@ func (t *Tab) cast(ctx context.Context, on, restart bool) {
 		_ = t.call(ctx, "Page.stopScreencast", nil, nil)
 	}
 	if on && (!running || restart) {
-		_ = t.call(ctx, "Page.startScreencast", map[string]any{"format": "jpeg", "quality": 80, "maxWidth": int(float64(w) * dpr), "maxHeight": int(float64(h) * dpr), "everyNthFrame": 1}, nil)
+		_ = t.call(ctx, "Page.startScreencast", map[string]any{"format": "jpeg", "quality": 70, "maxWidth": int(float64(w) * dpr), "maxHeight": int(float64(h) * dpr), "everyNthFrame": 1}, nil)
 	}
 }
 
@@ -659,8 +733,8 @@ func (t *Tab) handle(ctx context.Context, v *viewer, in input) {
 		if dpr < 1 {
 			dpr = 1
 		}
-		if dpr > 2 {
-			dpr = 2
+		if dpr > 1.5 {
+			dpr = 1.5 // sharp enough on a high-density screen, and far fewer bytes per frame
 		}
 		in.W, in.H = min(in.W, 4096), min(in.H, 4096)
 		t.mu.Lock()
@@ -733,7 +807,7 @@ func (m *Manager) Serve(w http.ResponseWriter, r *http.Request) {
 		c.Close(websocket.StatusNormalClosure, code)
 		return
 	}
-	v := &viewer{out: make(chan []byte, 2), txt: make(chan []byte, 64)}
+	v := &viewer{out: make(chan frame, 1), txt: make(chan []byte, 64)}
 	t.mu.Lock()
 	if t.ended {
 		t.mu.Unlock()
@@ -743,11 +817,11 @@ func (m *Manager) Serve(w http.ResponseWriter, r *http.Request) {
 	first := len(t.viewers) == 0
 	t.viewers[v] = struct{}{}
 	t.idle = time.Time{}
-	frame, st := t.frame, t.state()
+	last, st := t.frame, t.state()
 	t.mu.Unlock()
 	v.txt <- st
-	if frame != nil {
-		v.out <- frame
+	if last != nil {
+		v.out <- frame{b: last}
 	}
 	if first {
 		t.cast(ctx, true, false)
@@ -760,6 +834,14 @@ func (m *Manager) Serve(w http.ResponseWriter, r *http.Request) {
 			t.idle = time.Now()
 		}
 		t.mu.Unlock()
+		// a frame it never wrote must not hold up the browser's next one
+		select {
+		case f := <-v.out:
+			if f.sent != nil {
+				f.sent.Done()
+			}
+		default:
+		}
 		if last {
 			cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
 			t.cast(cctx, false, false)
@@ -792,8 +874,12 @@ func (m *Manager) Serve(w http.ResponseWriter, r *http.Request) {
 			if c.Write(ctx, websocket.MessageText, b) != nil {
 				return
 			}
-		case b := <-v.out:
-			if c.Write(ctx, websocket.MessageBinary, b) != nil {
+		case f := <-v.out:
+			err := c.Write(ctx, websocket.MessageBinary, f.b)
+			if f.sent != nil {
+				f.sent.Done()
+			}
+			if err != nil {
 				return
 			}
 		}

@@ -29,8 +29,14 @@ export class BrowserView {
   private onUp: (e: MouseEvent) => void = () => {};
   /** The page changed (address or title): the pane saves it and updates its header. */
   onState: (s: BrowserState) => void = () => {};
+  /** The expand button: fill the window with this pane, or go back to the layout. */
+  onExpand: () => void = () => {};
+  /** Whether the pane fills the window now (for the expand button's icon). */
+  expanded: () => boolean = () => false;
+  private shownExpanded: boolean | null = null;
 
-  constructor(public id: string, url = '') {
+  /** `host` is the host whose browser shows this pane (its agent runs it); `hostName` names it. */
+  constructor(public id: string, public host: string, private hostName: string, url = '') {
     this.url = url;
     this.el = document.createElement('div');
     this.el.className = 'bw';
@@ -39,8 +45,8 @@ export class BrowserView {
         <button class="iconbtn" data-b="back" title="Back (Alt+Left)" disabled>${ic('back', 'sm')}</button>
         <button class="iconbtn fwd" data-b="fwd" title="Forward (Alt+Right)" disabled>${ic('back', 'sm')}</button>
         <button class="iconbtn" data-b="reload" title="Reload (F5)">${ic('refresh', 'sm')}</button>
-        <input class="bw-addr" spellcheck="false" placeholder="Address or search (localhost:3000 opens this computer's)" value="${esc(url)}">
-        <button class="iconbtn" data-b="ext" title="Open in your own browser">${ic('ext', 'sm')}</button>
+        <input class="bw-addr" spellcheck="false" placeholder="Address or search (localhost is ${esc(hostName)})" value="${esc(url)}">
+        <button class="iconbtn" data-b="expand" title="Fill the window">${ic('max', 'sm')}</button>
       </div>
       <div class="bw-view"><img alt="" draggable="false"><textarea class="bw-keys" aria-label="Browser page" spellcheck="false"></textarea><div class="bw-note" hidden></div></div>`;
     this.view = this.el.querySelector('.bw-view')!;
@@ -56,7 +62,17 @@ export class BrowserView {
 
   private send(m: object) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(m)); }
 
+  private paintExpand() {
+    const x = this.expanded();
+    if (x === this.shownExpanded) return;
+    this.shownExpanded = x;
+    const b = this.el.querySelector('[data-b="expand"]')!;
+    b.innerHTML = ic(x ? 'min' : 'max', 'sm');
+    b.setAttribute('title', x ? 'Back to the layout' : 'Fill the window');
+  }
+
   private sendSize() {
+    this.paintExpand();
     const w = Math.floor(this.view.clientWidth), h = Math.floor(this.view.clientHeight);
     if (w < 50 || h < 50) return; // hidden tab or page
     this.size = { w, h };
@@ -69,16 +85,20 @@ export class BrowserView {
     if (this.closed) return;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const base = location.pathname.replace(/[^/]*$/, '');
-    const ws = new WebSocket(`${proto}//${location.host}${base}api/browser/ws?id=${encodeURIComponent(this.id)}&url=${encodeURIComponent(this.url)}`);
+    const ws = new WebSocket(`${proto}//${location.host}${base}api/browser/ws?host=${encodeURIComponent(this.host)}&id=${encodeURIComponent(this.id)}&url=${encodeURIComponent(this.url)}`);
     ws.binaryType = 'arraybuffer';
-    let failed = false;
-    ws.onopen = () => { this.retry = 0; this.sendSize(); };
+    let failed = false, opened = false;
+    ws.onopen = () => { opened = true; this.retry = 0; this.sendSize(); };
     ws.onmessage = ev => {
       if (typeof ev.data !== 'string') return this.frame(ev.data as ArrayBuffer);
-      let m: { t: string; url?: string; title?: string; back?: boolean; fwd?: boolean; busy?: boolean; text?: string; code?: string; msg?: string; canInstall?: boolean };
+      let m: { t: string; url?: string; title?: string; back?: boolean; fwd?: boolean; busy?: boolean; text?: string; code?: string; msg?: string; canInstall?: boolean; err?: string; errURL?: string; where?: string };
       try { m = JSON.parse(ev.data); } catch { return; }
       if (m.t === 'state') {
-        this.showNote('');
+        if (m.err) {
+          let local = false;
+          try { const h = new URL(m.errURL ?? '').hostname; local = h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h.endsWith('.localhost'); } catch { /* not a URL */ }
+          this.showNote(`<b>Could not open ${esc(m.errURL ?? '')}</b><p><code>${esc(m.err)}</code></p>${local ? `<p>This browser runs on <b>${esc(m.where ?? 'the computer swarmroom runs on')}</b>, so localhost is that computer. Is the app running there, on that port?</p>` : ''}<button class="btn" data-b="again" data-u="${esc(m.errURL ?? '')}">Try again</button>`);
+        } else this.showNote('');
         (this.el.querySelector('[data-b="back"]') as HTMLButtonElement).disabled = !m.back;
         (this.el.querySelector('[data-b="fwd"]') as HTMLButtonElement).disabled = !m.fwd;
         this.busy = !!m.busy;
@@ -94,7 +114,7 @@ export class BrowserView {
       } else if (m.t === 'copy' && m.text) copyText(m.text);
       else if (m.t === 'error') {
         failed = true;
-        if (m.code === 'nobrowser') this.showNote(`<b>No browser on the computer swarmroom runs on</b><p>The browser pane runs Chrome, Edge or Chromium there. None was found.</p>${m.canInstall ? '<button class="btn primary" data-b="install">Download Chromium (about 100 MB)</button><p class="sub">Google\'s Chrome for Testing build, kept in swarmroom\'s cache folder.</p>' : ''}`);
+        if (m.code === 'nobrowser') this.showNote(`<b>No browser on ${esc(this.hostName)}</b><p>The browser pane runs Chrome, Edge or Chromium on the host it shows, so its localhost is that host. None was found there.</p>${m.canInstall ? `<button class="btn primary" data-b="install">Download Chromium (about 100 MB)</button><p class="sub">Google's Chrome for Testing build, downloaded by ${esc(this.hostName)} into swarmroom's folder there.</p>` : ''}`);
         else this.showNote(`<b>The browser could not start</b><p>${esc(m.msg ?? '')}</p><button class="btn" data-b="retry">Try again</button>`);
       }
     };
@@ -102,6 +122,7 @@ export class BrowserView {
       this.ws = null;
       if (this.closed || failed) return;
       if (ev.reason === 'gone') { this.connect(); return; } // the tab ended: open it again
+      if (!opened && this.retry >= 2) this.showNote(`<b>Cannot reach the browser on ${esc(this.hostName)}</b><p>It runs in swarmroom's agent there. swarmroom keeps trying.</p>`);
       setTimeout(() => this.connect(), Math.min(5000, 300 * 2 ** this.retry++));
     };
     this.ws = ws;
@@ -135,7 +156,8 @@ export class BrowserView {
         case 'back': this.send({ t: 'back' }); break;
         case 'fwd': this.send({ t: 'fwd' }); break;
         case 'reload': this.send({ t: this.busy ? 'stop' : 'reload' }); break;
-        case 'ext': if (this.url) window.open(this.url, '_blank', 'noopener'); break;
+        case 'again': this.navigate(b.dataset.u ?? this.addr.value); break;
+        case 'expand': this.onExpand(); break;
         case 'retry': this.showNote(''); this.connect(); break;
         case 'install': void this.install(b); break;
       }
@@ -211,7 +233,7 @@ export class BrowserView {
     b.textContent = 'Downloading…';
     const base = location.pathname.replace(/[^/]*$/, '');
     try {
-      const r = await fetch(`${base}api/browser/install`, { method: 'POST' });
+      const r = await fetch(`${base}api/browser/install?host=${encodeURIComponent(this.host)}`, { method: 'POST' });
       const j = await r.json() as { error?: string };
       if (!r.ok) throw new Error(j.error || r.statusText);
       this.showNote('');
@@ -226,7 +248,7 @@ export class BrowserView {
   /** The pane is closed for good: close the browser tab too. */
   close() {
     const base = location.pathname.replace(/[^/]*$/, '');
-    void fetch(`${base}api/browser?id=${encodeURIComponent(this.id)}`, { method: 'DELETE' });
+    void fetch(`${base}api/browser/tab?host=${encodeURIComponent(this.host)}&id=${encodeURIComponent(this.id)}`, { method: 'DELETE' });
   }
 
   dispose() {

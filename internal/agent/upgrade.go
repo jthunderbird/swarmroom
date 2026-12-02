@@ -111,6 +111,7 @@ func (a *agent) upgrade(bin string) error {
 		undo()
 		return err
 	}
+	a.closeBrowser() // its tabs reopen at their pages once the viewers reconnect
 	log.Printf("upgrading %s to %s with %d terminals", SelfVersion(), bin, len(st.Terms))
 	err = syscall.Exec(bin, []string{bin, "agent", "adopt", path}, os.Environ())
 	undo()

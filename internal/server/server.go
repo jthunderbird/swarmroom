@@ -20,7 +20,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/jthunderbird/swarmroom/internal/browse"
 	"github.com/jthunderbird/swarmroom/internal/claude"
 	"github.com/jthunderbird/swarmroom/internal/config"
 	"github.com/jthunderbird/swarmroom/internal/harness"
@@ -38,13 +37,12 @@ var Version = "dev"
 
 // Server ties everything together.
 type Server struct {
-	cfg    *config.Store
-	browse *browse.Manager
-	terms  *term.Manager
-	hive   *hive.Hive
-	pad    *pad.Pad
-	ag     agentConns
-	hp     hiveProxies
+	cfg   *config.Store
+	terms *term.Manager
+	hive  *hive.Hive
+	pad   *pad.Pad
+	ag    agentConns
+	hp    hiveProxies
 
 	mu        sync.Mutex
 	snaps     map[string]claude.Snapshot
@@ -75,14 +73,13 @@ func (s *Server) allHosts() []hosts.Host {
 // New builds a server and starts polling hosts.
 func New(cfg *config.Store, h *hive.Hive, p *pad.Pad) *Server {
 	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, tools: map[string][]usage.Tool{}, harn: map[string]harness.Result{}, ocAt: map[string]time.Time{}, takeovers: map[string]bool{}, passwords: map[string]string{}, kick: make(chan struct{}, 1)}
-	s.browse = browse.New(config.CacheDir(), filepath.Join(config.Dir(), "browser"))
 	go s.pollLoop()
 	go s.toolsLoop()
 	return s
 }
 
 // Close stops terminals.
-func (s *Server) Close() { s.terms.CloseAll(); s.browse.Close() }
+func (s *Server) Close() { s.terms.CloseAll() }
 
 // ---- polling ----
 
@@ -223,11 +220,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/terms", s.newTerm)
 	mux.HandleFunc("DELETE /api/terms", s.killTerm)
 	mux.HandleFunc("GET /api/ws", s.ws)
-	mux.HandleFunc("GET /api/browser/ws", s.browse.Serve)
+	mux.HandleFunc("/api/browser/", s.browserAPI)
 	mux.HandleFunc("GET /promptpad/api/targets", s.sendTargets)
 	mux.HandleFunc("POST /promptpad/api/send", s.sendText)
-	mux.HandleFunc("DELETE /api/browser", s.browse.CloseTab)
-	mux.HandleFunc("POST /api/browser/install", s.browse.InstallHandler)
 	mux.HandleFunc("GET /api/hosts/ssh-config", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, append([]string{}, hosts.SSHConfigHosts()...))
 	})

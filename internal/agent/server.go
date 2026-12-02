@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jthunderbird/swarmroom/internal/browse"
 	"github.com/jthunderbird/swarmroom/internal/fsx"
 	"github.com/jthunderbird/swarmroom/internal/hosts"
 	"github.com/jthunderbird/swarmroom/internal/usage"
@@ -138,6 +139,29 @@ type agent struct {
 	hive    http.Handler
 	hiveE   error
 	hOnce   sync.Once
+	bOnce   sync.Once
+	browse  *browse.Manager // the browser pane's browser on this host, started on first use
+}
+
+// browser returns this host's browser manager (the browser itself starts with the first tab).
+func (a *agent) browser() *browse.Manager {
+	a.bOnce.Do(func() {
+		m := browse.New(StateDir(), filepath.Join(StateDir(), "browser-profile"))
+		a.mu.Lock()
+		a.browse = m
+		a.mu.Unlock()
+	})
+	return a.browse
+}
+
+// closeBrowser ends the browser, if one was started (before an upgrade or shutdown).
+func (a *agent) closeBrowser() {
+	a.mu.Lock()
+	m := a.browse
+	a.mu.Unlock()
+	if m != nil {
+		m.Close()
+	}
 }
 
 // RunDaemon runs the agent until it is told to shut down.
@@ -193,6 +217,7 @@ func (a *agent) shutdown() {
 			t.terminate(true)
 		}
 	}
+	a.closeBrowser()
 	_ = os.Remove(SockPath())
 	_ = os.Remove(termsFile())
 	log.Printf("agent shut down")
@@ -879,22 +904,37 @@ func (a *agent) loadOrphans() {
 	a.saveLocked()
 }
 
-// ---- HTTP (hivewire) ----
+// ---- HTTP (hivewire, browser pane) ----
 
-// serveHTTP serves hivewire (started on first use) over this stream.
+// serveHTTP serves this host's browser pane (/browse/...) and hivewire (everything else,
+// started on first use) over this stream.
 func (a *agent) serveHTTP(st net.Conn, br *bufio.Reader) {
-	a.hOnce.Do(func() {
-		svc, err := service.Start(context.Background(), nil)
-		if err != nil {
-			a.hiveE = err
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/browse/ws":
+			a.browser().Serve(w, r)
+			return
+		case r.URL.Path == "/browse/tab" && r.Method == http.MethodDelete:
+			a.browser().CloseTab(w, r)
+			return
+		case r.URL.Path == "/browse/install" && r.Method == http.MethodPost:
+			a.browser().InstallHandler(w, r)
 			return
 		}
-		a.hive = svc.Handler()
+		a.hOnce.Do(func() {
+			svc, err := service.Start(context.Background(), nil)
+			if err != nil {
+				a.hiveE = err
+				return
+			}
+			a.hive = svc.Handler()
+		})
+		if a.hive == nil {
+			http.Error(w, fmt.Sprint(a.hiveE), 503)
+			return
+		}
+		a.hive.ServeHTTP(w, r)
 	})
-	h := a.hive
-	if h == nil {
-		h = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, fmt.Sprint(a.hiveE), 503) })
-	}
 	l := &oneConnListener{c: &bufConn{Conn: st, r: br}, done: make(chan struct{})}
 	srv := &http.Server{Handler: h, ConnState: func(_ net.Conn, s http.ConnState) {
 		if s == http.StateClosed || s == http.StateHijacked {
