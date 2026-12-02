@@ -3,10 +3,8 @@ package main
 import (
 	_ "embed"
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -21,26 +19,6 @@ import (
 // tray: Open, Open in browser, Quit. Logs go to %AppData%\swarmroom\swarmroom.log and
 // errors pop up in a message box instead of a console that closes immediately.
 
-//go:embed assets/swarmroom-icon.png
-var trayPNG []byte
-
-// runningElsewhere returns the address of the swarmroom already running with this settings
-// folder, or "" if there is none.
-func runningElsewhere(cfgPath string) string {
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(cfgPath), "swarmroom.url"))
-	if err != nil {
-		return ""
-	}
-	u := strings.TrimSpace(string(b))
-	c := http.Client{Timeout: 2 * time.Second}
-	r, err := c.Get(u + "api/state")
-	if err != nil {
-		return ""
-	}
-	r.Body.Close()
-	return u
-}
-
 func setupLogging() {
 	dir := config.Dir()
 	_ = os.MkdirAll(dir, 0o700)
@@ -53,7 +31,7 @@ func setupLogging() {
 
 func runShell(a *app) {
 	systray.Run(func() {
-		if ico, err := icoFromPNG(trayPNG); err == nil {
+		if ico, err := icoFromPNG(iconPNG); err == nil {
 			systray.SetIcon(ico)
 		}
 		systray.SetTitle("swarmroom")

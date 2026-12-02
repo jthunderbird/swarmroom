@@ -54,8 +54,18 @@ func main() {
 	noHive := flag.Bool("no-hivewire", false, "do not run the built-in hivewire")
 	cfgPath := flag.String("config", filepath.Join(config.Dir(), "config.json"), "settings file")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	install := flag.Bool("install-launcher", false, "add swarmroom to the application menu (Linux) or ~/Applications (macOS), then exit")
 	noAgent := flag.Bool("no-agent", false, "run terminals inside swarmroom instead of its agent (they end when swarmroom does)")
 	flag.Parse()
+	if *install {
+		p, err := installLauncher()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "swarmroom:", err)
+			os.Exit(1)
+		}
+		fmt.Println("installed", p)
+		return
+	}
 	if *showVersion {
 		fmt.Println("swarmroom", version)
 		return
@@ -67,8 +77,7 @@ func main() {
 	setupLogging()
 	forgetParentSession()
 
-	// One swarmroom per settings folder on Windows (it lives in the tray): starting it again just
-	// shows the window of the one that runs.
+	// One swarmroom per settings folder: starting it again just shows the window of the one that runs.
 	if u := runningElsewhere(*cfgPath); u != "" {
 		if *open {
 			openUI(u)
@@ -190,8 +199,8 @@ func waitForSignal() {
 
 // openUI prefers a chromeless app window (Edge or Chrome --app) and falls back to the default browser.
 //
-// On Windows the window gets a browser profile of its own, so it is a browser process of its own:
-// when it ends, the window was closed. The command is returned for that; nil means swarmroom
+// The window gets a browser profile of its own, so it is a browser process of its own: when it
+// ends, the window was closed. The command is returned for that; nil means swarmroom
 // cannot tell (the default browser).
 func openUI(url string) *exec.Cmd {
 	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
@@ -218,10 +227,8 @@ func openUI(url string) *exec.Cmd {
 	}
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {
-			args := []string{"--app=" + url, "--new-window"}
-			if runtime.GOOS == "windows" {
-				args = append(args, "--user-data-dir="+filepath.Join(config.Dir(), "window"), "--no-first-run", "--no-default-browser-check")
-			}
+			// its own browser profile: its own browser process, which ends when the window is closed
+			args := []string{"--app=" + url, "--new-window", "--user-data-dir=" + filepath.Join(config.Dir(), "window"), "--no-first-run", "--no-default-browser-check"}
 			cmd := exec.Command(c, args...)
 			hosts.NoWindow(cmd)
 			if cmd.Start() == nil {
