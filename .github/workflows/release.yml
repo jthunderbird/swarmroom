@@ -29,6 +29,8 @@ jobs:
       - name: Build web UI
         run: cd web && npm ci && npm run build
       - name: Bundle the latest promptpad
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: make promptpad
       - name: Build the agents for remote hosts
         run: make agents
