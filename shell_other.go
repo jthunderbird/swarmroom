@@ -18,3 +18,6 @@ func fatal(err error) {
 	fmt.Fprintln(os.Stderr, "swarmroom:", err)
 	os.Exit(1)
 }
+
+// runningElsewhere is only used on Windows.
+func runningElsewhere(string) string { return "" }

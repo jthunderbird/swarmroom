@@ -3,9 +3,12 @@ package main
 import (
 	_ "embed"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"fyne.io/systray"
@@ -18,8 +21,25 @@ import (
 // tray: Open, Open in browser, Quit. Logs go to %AppData%\swarmroom\swarmroom.log and
 // errors pop up in a message box instead of a console that closes immediately.
 
-//go:embed assets/swarmroom.ico
-var trayIcon []byte
+//go:embed assets/swarmroom-icon.png
+var trayPNG []byte
+
+// runningElsewhere returns the address of the swarmroom already running with this settings
+// folder, or "" if there is none.
+func runningElsewhere(cfgPath string) string {
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(cfgPath), "swarmroom.url"))
+	if err != nil {
+		return ""
+	}
+	u := strings.TrimSpace(string(b))
+	c := http.Client{Timeout: 2 * time.Second}
+	r, err := c.Get(u + "api/state")
+	if err != nil {
+		return ""
+	}
+	r.Body.Close()
+	return u
+}
 
 func setupLogging() {
 	dir := config.Dir()
@@ -33,7 +53,9 @@ func setupLogging() {
 
 func runShell(a *app) {
 	systray.Run(func() {
-		systray.SetIcon(trayIcon)
+		if ico, err := icoFromPNG(trayPNG); err == nil {
+			systray.SetIcon(ico)
+		}
 		systray.SetTitle("swarmroom")
 		systray.SetTooltip("swarmroom: " + a.url)
 		open := systray.AddMenuItem("Open swarmroom", "Open the swarmroom window")
@@ -41,6 +63,17 @@ func runShell(a *app) {
 		systray.AddSeparator()
 		quit := systray.AddMenuItem("Quit", "Stop swarmroom (sessions keep running)")
 		quitAll := systray.AddMenuItem("Quit and end sessions", "Stop swarmroom and end every session and terminal its agent holds")
+		// the window was closed: swarmroom ends with it (sessions live on in the agent). A launch that
+		// only handed the window to the running browser ends at once and does not count.
+		if w := a.window; w != nil {
+			go func() {
+				start := time.Now()
+				_ = w.Wait()
+				if time.Since(start) > 5*time.Second {
+					systray.Quit()
+				}
+			}()
+		}
 		go func() {
 			for {
 				select {

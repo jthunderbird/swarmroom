@@ -76,8 +76,11 @@ type term struct {
 	wait func() error // waits for the program to exit
 	mu   sync.Mutex
 	emu  *vt.Emulator
-	subs map[*viewer]struct{}
-	dec  map[int]bool // DEC private modes the program turned on (mouse, bracketed paste, ...)
+	// answerer is the viewer allowed to send automatic reports (answers to queries, focus, mouse
+	// movement): the one that last typed. Guarded by mu.
+	answerer *viewer
+	subs     map[*viewer]struct{}
+	dec      map[int]bool // DEC private modes the program turned on (mouse, bracketed paste, ...)
 	// watched mirrors len(subs) without the lock: the emulator's reply reader runs while
 	// runEmu holds emuMu inside emu.Write, so it must never wait for mu.
 	watched atomic.Int32
@@ -738,6 +741,24 @@ func render(emu *vt.Emulator, dec map[int]bool, rows int) []byte {
 	return []byte(b.String())
 }
 
+// filterInput passes what a viewer sent on, minus the automatic reports unless it is the one
+// viewer that answers for the terminal (the one that last typed, or the first to attach).
+func (t *term) filterInput(v *viewer, in []byte) []byte {
+	out, hadAuto, used := splitInput(in)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.subs[t.answerer]; !ok || t.answerer == nil {
+		t.answerer = v
+	}
+	if used {
+		t.answerer = v // the person is here: this viewer answers from now on
+	}
+	if hadAuto && t.answerer == v {
+		return in // all of it, replies included
+	}
+	return out
+}
+
 func (a *agent) attach(st net.Conn, br *bufio.Reader, r Req) {
 	defer st.Close()
 	t := a.get(r.ID)
@@ -765,7 +786,9 @@ func (a *agent) attach(st net.Conn, br *bufio.Reader, r Req) {
 		for {
 			n, err := br.Read(b)
 			if n > 0 && t.alive() {
-				_, _ = t.p.Write(b[:n])
+				if out := t.filterInput(v, b[:n]); len(out) > 0 {
+					_, _ = t.p.Write(out)
+				}
 			}
 			if err != nil {
 				t.unsubscribe(v)
