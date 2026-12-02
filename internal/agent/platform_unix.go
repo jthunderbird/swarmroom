@@ -4,6 +4,7 @@ package agent
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -66,3 +67,15 @@ func sameProgram(pid int, cmd []string) bool {
 
 // canUpgrade: on unix the agent replaces itself in place, terminals and all.
 func (a *agent) canUpgrade() bool { return true }
+
+// onDumpSignal: `kill -USR1 <agent pid>` writes every goroutine's stack to the agent's log
+// (the agent keeps running).
+func onDumpSignal() {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGUSR1)
+	go func() {
+		for range ch {
+			log.Printf("SIGUSR1: every goroutine:\n%s", stacks())
+		}
+	}()
+}

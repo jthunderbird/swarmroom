@@ -339,29 +339,93 @@ func toTermInfo(host string, i agent.Info) term.Info {
 }
 
 // agentTerms lists every connected agent's terminals, and the pids of the programs they hold
-// (a session whose pid is held opens straight into its terminal).
+// (a session whose pid is held opens straight into its terminal). Hosts are asked at the same
+// time, and an agent that did not answer is left alone for a while (reported in agentError),
+// so one stuck agent does not hold up the whole window.
 func (s *Server) agentTerms() ([]term.Info, map[string]map[int]string) {
-	var out []term.Info
-	pids := map[string]map[int]string{}
+	type res struct {
+		host string
+		l    []agent.Info
+		ok   bool
+	}
+	var wg sync.WaitGroup
+	ch := make(chan res, 16)
 	for _, h := range s.allHosts() {
 		c := s.connectedAgent(h.ID)
-		if c == nil {
+		if c == nil || s.agentSkip(h.ID) {
 			continue
 		}
-		l, err := c.List()
-		if err != nil {
+		wg.Add(1)
+		go func(id, name string) {
+			defer wg.Done()
+			l, err := c.List()
+			s.agentAnswered(id, name, err)
+			ch <- res{id, l, err == nil}
+		}(h.ID, h.Name)
+	}
+	go func() { wg.Wait(); close(ch) }()
+	var out []term.Info
+	pids := map[string]map[int]string{}
+	for r := range ch {
+		if !r.ok {
 			continue
 		}
-		pids[h.ID] = map[int]string{}
-		for _, i := range l {
-			t := toTermInfo(h.ID, i)
+		pids[r.host] = map[int]string{}
+		for _, i := range r.l {
+			t := toTermInfo(r.host, i)
 			out = append(out, t)
 			if i.Alive {
-				pids[h.ID][i.PID] = t.ID
+				pids[r.host][i.PID] = t.ID
 			}
 		}
 	}
 	return out, pids
+}
+
+// agentProblem is an agent that did not answer.
+type agentProblem struct {
+	at  time.Time
+	err string
+}
+
+var (
+	agentProbMu sync.Mutex
+	agentProbs  = map[string]agentProblem{}
+)
+
+// agentSkip: the agent on id failed to answer less than 20 s ago; do not wait on it again yet.
+func (s *Server) agentSkip(id string) bool {
+	agentProbMu.Lock()
+	defer agentProbMu.Unlock()
+	p, ok := agentProbs[id]
+	return ok && time.Since(p.at) < 20*time.Second
+}
+
+func (s *Server) agentAnswered(id, name string, err error) {
+	agentProbMu.Lock()
+	defer agentProbMu.Unlock()
+	_, was := agentProbs[id]
+	if err == nil {
+		if was {
+			log.Printf("agent on %s answers again", name)
+			delete(agentProbs, id)
+		}
+		return
+	}
+	if !was {
+		log.Printf("agent on %s is not answering: %v (its log: ~/.swarmroom/agent.log there)", name, err)
+	}
+	agentProbs[id] = agentProblem{time.Now(), err.Error()}
+}
+
+// agentError is what to show for a host whose agent does not answer ("" when it does).
+func agentError(id string) string {
+	agentProbMu.Lock()
+	defer agentProbMu.Unlock()
+	if p, ok := agentProbs[id]; ok {
+		return "swarmroom's agent there is not answering: " + p.err
+	}
+	return ""
 }
 
 // startHeld runs a program on h inside its agent. On remote hosts the command runs through sh

@@ -187,6 +187,8 @@ func (a *agent) serve(ln net.Listener) error {
 	log.Printf("agent %s pid %d listening on %s", SelfVersion(), os.Getpid(), SockPath())
 	onSignals(a.shutdown)
 	go a.collect()
+	go a.watchdog()
+	onDumpSignal()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -351,6 +353,15 @@ func (a *agent) serveStream(st net.Conn) {
 	if json.Unmarshal(line, &r) != nil {
 		st.Close()
 		return
+	}
+	if r.Op != "attach" && r.Op != "http" && r.Op != "fsget" && r.Op != "fsput" && r.Op != "run" && r.Op != "upgrade" {
+		// a request that should answer at once: note it if it did not
+		t0 := time.Now()
+		defer func() {
+			if d := time.Since(t0); d > 5*time.Second {
+				log.Printf("slow request %q: %s", r.Op, d.Round(time.Millisecond))
+			}
+		}()
 	}
 	switch r.Op {
 	case "hello":

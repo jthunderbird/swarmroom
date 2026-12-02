@@ -305,6 +305,7 @@ function hostHead(h: HostState) {
     <span class="nm">${esc(h.name)}</span><span class="hdot ${ok || !h.polled ? '' : 'down'}"></span>
     ${warn ? `<span class="badge loggedout" style="margin-left:4px">${warn}</span>` : ''}
     ${login}
+    ${h.agentError ? `<span class="badge loggedout" style="margin-left:4px" title="${esc(h.agentError)}">agent not answering</span>` : ''}
     <span class="lat ${ok || !h.polled ? '' : 'bad'}">${lat}</span>
     <button class="iconbtn add" data-act="files" data-host="${esc(h.id)}" title="Browse files on ${esc(h.name)}">${ic('folder', 'xs')}</button>
     <button class="iconbtn add" data-act="newsession" data-host="${esc(h.id)}" title="New session on ${esc(h.name)}">${ic('plus', 'xs')}</button>

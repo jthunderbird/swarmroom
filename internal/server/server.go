@@ -293,6 +293,8 @@ type hostState struct {
 	Tools []usage.Tool `json:"tools"`
 	// Agent is true when swarmroom's agent there is connected (remote hivewire needs it).
 	Agent bool `json:"agent"`
+	// AgentError says the agent there stopped answering (terminals and sessions there hang).
+	AgentError string `json:"agentError,omitempty"`
 }
 
 // withHeld fills in which sessions run in a terminal of swarmroom's agent (m: pid -> terminal).
@@ -327,7 +329,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		h.Password = "" // never sent to the browser
 		low := strings.ToLower(snap.Error)
 		needs := !snap.Reachable && ok && (strings.Contains(low, "permission denied") || strings.Contains(low, "authentication"))
-		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok, Agent: s.connectedAgent(h.ID) != nil, Tools: nonNil(s.tools[h.ID])})
+		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok, Agent: s.connectedAgent(h.ID) != nil, AgentError: agentError(h.ID), Tools: nonNil(s.tools[h.ID])})
 	}
 	s.mu.Unlock()
 	terms := append(s.terms.List(), aterms...)
