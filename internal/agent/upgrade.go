@@ -69,6 +69,10 @@ func (a *agent) upgrade(bin string) error {
 	}
 	defer lf.Close()
 	st := savedState{Listener: lf.Fd()}
+	// End the browser first: closeBrowser takes a.mu, so called below (with a.mu held) it
+	// waited on itself forever, holding every terminal's lock (v0.0.13: every session froze).
+	// Its tabs reopen at their pages once the viewers reconnect.
+	a.closeBrowser()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var locked []*term
@@ -111,7 +115,6 @@ func (a *agent) upgrade(bin string) error {
 		undo()
 		return err
 	}
-	a.closeBrowser() // its tabs reopen at their pages once the viewers reconnect
 	log.Printf("upgrading %s to %s with %d terminals", SelfVersion(), bin, len(st.Terms))
 	err = syscall.Exec(bin, []string{bin, "agent", "adopt", path}, os.Environ())
 	undo()

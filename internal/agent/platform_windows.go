@@ -178,3 +178,6 @@ func (a *agent) upgrade(string) error {
 
 // RunAdopt is unix only (in-place upgrade).
 func RunAdopt(string) error { return errors.New("not supported on Windows") }
+
+// onDumpSignal: Windows has no SIGUSR1; the lock watchdog still writes stacks when stuck.
+func onDumpSignal() {}

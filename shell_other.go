@@ -4,14 +4,30 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/jthunderbird/swarmroom/internal/config"
 )
 
-func setupLogging() {}
+// setupLogging writes the log to the terminal and to swarmroom.log in the config folder (the
+// previous run's is kept as swarmroom.log.1 once it passes 5 MB).
+func setupLogging() {
+	dir := config.Dir()
+	_ = os.MkdirAll(dir, 0o700)
+	p := filepath.Join(dir, "swarmroom.log")
+	if st, err := os.Stat(p); err == nil && st.Size() > 5<<20 {
+		_ = os.Rename(p, p+".1")
+	}
+	if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		log.SetOutput(io.MultiWriter(os.Stderr, f))
+	}
+}
 
 // runShell waits for Ctrl+C, or for the app window to be closed: swarmroom runs in a terminal (or
 // from a launcher) on Linux and macOS and ends with its window, like the Windows app.

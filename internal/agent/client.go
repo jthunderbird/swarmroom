@@ -85,19 +85,25 @@ func (c *Client) open(r Req) (net.Conn, *bufio.Reader, []byte, error) {
 	if r.Op == "http" {
 		return st, nil, nil, nil
 	}
+	// the agent answers the first line at once; a stuck agent must not hang the caller
+	_ = st.SetReadDeadline(time.Now().Add(15 * time.Second))
 	br := bufio.NewReader(st)
 	line, err := br.ReadBytes('\n')
 	if err != nil {
 		st.Close()
-		return nil, nil, nil, err
+		return nil, nil, nil, fmt.Errorf("agent did not answer %s: %w", r.Op, err)
 	}
+	_ = st.SetReadDeadline(time.Time{})
 	return st, br, line, nil
 }
 
 func (c *Client) call(r Req, out any) error {
 	d := 30 * time.Second
-	if r.Op == "run" {
+	switch r.Op {
+	case "run":
 		d = time.Duration(r.Timeout+10) * time.Second
+	case "hello", "ls", "resize", "kill", "snap":
+		d = 8 * time.Second // answered at once by a healthy agent
 	}
 	st, err := c.sess.Open()
 	if err != nil {
@@ -112,7 +118,7 @@ func (c *Client) call(r Req, out any) error {
 	line, err := bufio.NewReader(st).ReadBytes('\n')
 	st.Close()
 	if err != nil {
-		return err
+		return fmt.Errorf("agent did not answer %s: %w", r.Op, err)
 	}
 	var e struct {
 		Error string `json:"error"`
