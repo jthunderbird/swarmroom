@@ -49,6 +49,9 @@ var (
 // SelfVersion is this executable's version: the first 12 hex digits of its SHA-256. A local
 // agent started from this swarmroom, or a remote agent copied from a bundle, reports the same
 // value, so a mismatch means an upgrade is due.
+// Release is the swarmroom release this binary was built from (set by main).
+var Release = "dev"
+
 func SelfVersion() string {
 	selfOnce.Do(func() {
 		selfVer = "unknown"

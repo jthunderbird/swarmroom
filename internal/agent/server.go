@@ -323,7 +323,7 @@ func (a *agent) serveStream(st net.Conn) {
 	}
 	switch r.Op {
 	case "hello":
-		reply(st, Hello{Version: SelfVersion(), PID: os.Getpid(), OS: runtime.GOOS, Arch: runtime.GOARCH, Upgrade: a.canUpgrade()})
+		reply(st, Hello{Version: SelfVersion(), PID: os.Getpid(), OS: runtime.GOOS, Arch: runtime.GOARCH, Upgrade: a.canUpgrade(), Release: Release})
 	case "ls":
 		reply(st, a.list())
 	case "start":
@@ -807,7 +807,6 @@ func (a *agent) loadOrphans() {
 	}
 	a.saveLocked()
 }
-
 
 // ---- HTTP (hivewire) ----
 

@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/jthunderbird/swarmroom/internal/agent"
+	"github.com/jthunderbird/swarmroom/internal/config"
 	"github.com/jthunderbird/swarmroom/internal/hosts"
 	"github.com/jthunderbird/swarmroom/internal/term"
 )
@@ -175,7 +177,7 @@ func dialAndUpgrade(dial func() (*agent.Client, error), want, bin string) (*agen
 		c.Close()
 		return nil, "", fmt.Errorf("agent hello: %v", err)
 	}
-	if hi.Version == want || !hi.Upgrade {
+	if !shouldUpgrade(hi, want, agent.Release) {
 		return c, hi.Version, nil
 	}
 	if strings.HasPrefix(bin, "$HOME/") {
@@ -202,6 +204,52 @@ func dialAndUpgrade(dial func() (*agent.Client, error), want, bin string) (*agen
 		c.Close()
 	}
 	return nil, "", fmt.Errorf("agent did not come back after upgrading: %v", err)
+}
+
+// shouldUpgrade decides whether to replace a running agent with this build's. Several swarmrooms
+// can share one agent (this computer's own, and other computers reaching it over ssh), and the
+// full swarmroom binary and the bundled agent of one release hash differently. Upgrading on any
+// difference made two of them swap the agent back and forth on every connect, dropping every
+// terminal's viewers each time. So: same release, or the agent is newer: keep it (the protocol
+// only grows). Only an older agent, one from before releases were reported, or a development
+// build is replaced.
+func shouldUpgrade(hi agent.Hello, want, release string) bool {
+	if hi.Version == want || !hi.Upgrade {
+		return false
+	}
+	dev := func(r string) bool { return r == "" || r == "dev" || strings.Contains(r, "dirty") }
+	if hi.Release == "" || dev(release) || dev(hi.Release) {
+		return true
+	}
+	return compareRelease(hi.Release, release) < 0
+}
+
+// compareRelease orders release strings like v0.0.12 or v0.0.12-3-gabcdef (git describe).
+func compareRelease(a, b string) int {
+	parse := func(s string) []int {
+		s = strings.TrimPrefix(s, "v")
+		var out []int
+		head, rest, _ := strings.Cut(s, "-")
+		for _, f := range strings.Split(head, ".") {
+			n, _ := strconv.Atoi(f)
+			out = append(out, n)
+		}
+		for len(out) < 3 {
+			out = append(out, 0)
+		}
+		n, _ := strconv.Atoi(strings.SplitN(rest, "-", 2)[0]) // commits since the tag
+		return append(out[:3], n)
+	}
+	x, y := parse(a), parse(b)
+	for i := range x {
+		if x[i] != y[i] {
+			if x[i] < y[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
 }
 
 func platformOf(uname string) (goos, goarch string) {
@@ -272,8 +320,15 @@ func splitAgentID(id string) (host, aid string, ok bool) {
 	return rest[:i], rest[i+1:], true
 }
 
+// owner names this swarmroom (its computer and settings folder) in the terminals it opens.
+var owner = func() string {
+	h, _ := os.Hostname()
+	sum := sha256.Sum256([]byte(h + "\x00" + config.Dir()))
+	return hex.EncodeToString(sum[:8])
+}()
+
 func toTermInfo(host string, i agent.Info) term.Info {
-	t := term.Info{ID: agentTermID(host, i.ID), Host: host, Kind: i.Meta["kind"], Session: i.Meta["session"], Title: i.Meta["name"], Cwd: i.Meta["cwd"], Alive: i.Alive, Started: i.Started, Viewers: i.Viewers, Orphan: i.Orphan, PID: i.PID}
+	t := term.Info{ID: agentTermID(host, i.ID), Host: host, Kind: i.Meta["kind"], Session: i.Meta["session"], Title: i.Meta["name"], Cwd: i.Meta["cwd"], Alive: i.Alive, Started: i.Started, Viewers: i.Viewers, Orphan: i.Orphan, PID: i.PID, Mine: i.Meta["owner"] == owner}
 	if t.Kind == "" {
 		t.Kind = "shell"
 	}
@@ -316,7 +371,7 @@ func (s *Server) startHeld(h hosts.Host, kind, session, name, cwd string, cmd []
 	if err != nil {
 		return term.Info{}, err
 	}
-	r := agent.Req{Cmd: cmd, Dir: cwd, Cols: cols, Rows: rows, Meta: map[string]string{"kind": kind, "session": session, "name": name, "cwd": cwd}}
+	r := agent.Req{Cmd: cmd, Dir: cwd, Cols: cols, Rows: rows, Meta: map[string]string{"kind": kind, "session": session, "name": name, "cwd": cwd, "owner": owner}}
 	if h.Local() {
 		if home, _ := os.UserHomeDir(); cwd == "~" || strings.HasPrefix(cwd, "~/") {
 			cwd = filepath.Join(home, strings.TrimPrefix(cwd, "~"))
@@ -416,6 +471,16 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 	ws.SetReadLimit(1 << 20)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	// Several viewers (panes, devices, other swarmrooms) can show one terminal; it has one size.
+	// Like tmux, the viewer typing sets it: input from a viewer whose size another viewer changed
+	// resizes it back (the agent ignores a resize to the size it already has).
+	var sizedAt time.Time
+	claim := func() {
+		if cols > 0 && rows > 0 && time.Since(sizedAt) > time.Second {
+			sizedAt = time.Now()
+			go func(cols, rows int) { _ = c.Resize(aid, cols, rows) }(cols, rows)
+		}
+	}
 	go func() {
 		defer cancel()
 		for {
@@ -424,6 +489,7 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 				return
 			}
 			if typ == websocket.MessageBinary {
+				claim()
 				_, _ = st.Write(data)
 				continue
 			}
@@ -435,8 +501,10 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 			if json.Unmarshal(data, &m) == nil {
 				switch m.Type {
 				case "resize":
+					cols, rows, sizedAt = m.Cols, m.Rows, time.Now()
 					_ = c.Resize(aid, m.Cols, m.Rows)
 				case "input":
+					claim()
 					_, _ = st.Write([]byte(m.Data))
 				}
 			}

@@ -12,7 +12,25 @@ type View =
   | { k: 'pad' }
   | { k: 'hive'; host?: string; id?: string }
   | { k: 'empty'; from?: { host: string; id: string } };
-interface Leaf { t: 'leaf'; id: string; v: View }
+// A pane (leaf) holds one or more tabs; v is the tab shown. Each tab keeps its own body (terminal,
+// page) while another tab is shown, so switching tabs is instant and nothing reloads.
+interface Tab { id: string; v: View }
+class Leaf {
+  readonly t = 'leaf' as const;
+  id: string;
+  tabs: Tab[];
+  cur: number;
+  constructor(v: View, id = nid(), tabs?: Tab[], cur = 0) {
+    this.id = id;
+    this.tabs = tabs?.length ? tabs : [{ id, v }];
+    this.cur = Math.min(Math.max(0, cur), this.tabs.length - 1);
+  }
+  get v(): View { return this.tabs[this.cur].v; }
+  set v(x: View) { this.tabs[this.cur].v = x; }
+  /** The shown tab's id: bodies are kept per tab. */
+  get tid(): string { return this.tabs[this.cur].id; }
+  toJSON() { return { t: this.t, id: this.id, tabs: this.tabs, cur: this.cur }; }
+}
 interface Split { t: 'split'; id: string; dir: 'row' | 'col'; a: Node; b: Node; ratio: number }
 type Node = Leaf | Split;
 
@@ -27,7 +45,12 @@ const ls = {
 // ================= state =================
 let S: State | null = null;
 const nid = () => 'n' + Math.random().toString(36).slice(2, 10);
-const leaf = (v: View): Leaf => ({ t: 'leaf', id: nid(), v });
+const leaf = (v: View): Leaf => new Leaf(v);
+/** Stored layouts are plain JSON: make their panes Leaf objects again (older ones have one view, no tabs). */
+function hydrate(n: any): Node {
+  if (n?.t === 'split') return { ...n, a: hydrate(n.a), b: hydrate(n.b) } as Split;
+  return new Leaf(n?.v ?? { k: 'empty' }, n?.id ?? nid(), n?.tabs, n?.cur);
+}
 const mkSplit = (dir: 'row' | 'col', a: Node, b: Node, ratio = 0.5): Split => ({ t: 'split', id: nid(), dir, a, b, ratio });
 
 // Every session has its own workspace: the splits, terminals and panes you built around it.
@@ -73,7 +96,7 @@ function heldTerm(host: string, id: string, s?: Session | null): string | undefi
   if (h && Date.now() - h.at < 60000 && (!s || s.pid === 0 || !s.running || s.kind !== 'background')) return h.term;
   return undefined;
 }
-let splitDir: 'row' | 'col' = 'row';
+let splitDir: 'row' | 'col' | 'tab' = 'row';
 
 let saveT = 0;
 let uiLoaded = false;
@@ -87,7 +110,10 @@ function save() {
 async function loadUI() {
   try {
     const j = await (await fetch('api/ui', { cache: 'no-store' })).json();
-    if (j && j.v === 1 && j.workspaces) workspaces = j.workspaces;
+    if (j && j.v === 1 && j.workspaces) {
+      workspaces = j.workspaces;
+      for (const w of Object.values(workspaces)) w.layout = hydrate(w.layout);
+    }
   } catch { /* start fresh */ }
   uiLoaded = true;
   load(workspaces[current] ? current : 'home');
@@ -105,21 +131,68 @@ function mapTree(n: Node, fn: (n: Node) => Node | undefined): Node {
   if (n.t === 'split') { n.a = mapTree(n.a, fn); n.b = mapTree(n.b, fn); }
   return n;
 }
-function splitLeaf(id: string, dir: 'row' | 'col', v: View) {
+function splitLeaf(id: string, dir: 'row' | 'col' | 'tab', v: View) {
   if (v.k === 'empty' && !v.from) {
     const o = findLeaf(id);
     if (o?.v.k === 'session') v.from = { host: o.v.host, id: o.v.id };
     else if (o?.v.k === 'hive' && o.v.host && o.v.id) v.from = { host: o.v.host, id: o.v.id };
     else if (current.includes('|')) { const [host, sid] = current.split('|'); v.from = { host, id: sid }; } // the workspace's own session
   }
+  if (dir === 'tab') {
+    const l = findLeaf(id);
+    if (l) {
+      l.tabs.push({ id: nid(), v });
+      l.cur = l.tabs.length - 1;
+      focus = l.id; full = null;
+      if (maxed && maxed !== l.id) maxed = null;
+      renderAll();
+      focusBody(l.id);
+      return;
+    }
+    dir = 'row';
+  }
   const nl = leaf(v);
-  layout = mapTree(layout, n => (n.t === 'leaf' && n.id === id ? mkSplit(dir, n, nl) : undefined));
+  layout = mapTree(layout, n => (n.t === 'leaf' && n.id === id ? mkSplit(dir as 'row' | 'col', n, nl) : undefined));
   focus = nl.id; maxed = null; full = null;
   renderAll();
   focusBody(nl.id);
 }
+/** A terminal belongs to the pane tab it was opened in: closing that ends it. */
+function endTerms(views: View[]) {
+  for (const v of views) if (v.k === 'term') void api.killTerm(v.id).catch(() => {});
+}
+/** Show tab i of a pane, without rebuilding it (pages and terminals in other tabs stay as they are). */
+function showTab(lid: string, i: number) {
+  const l = findLeaf(lid);
+  if (!l || i < 0 || i >= l.tabs.length) return;
+  l.cur = i; focus = l.id;
+  const sec = $$('.pane', wsBox(current)).find(x => x.dataset.leaf === l.id);
+  if (!sec) { renderAll(); return; }
+  const nb = bodyFor(l);
+  if (nb.el.parentElement !== sec) sec.append(nb.el);
+  for (const b of $$(':scope > .pbody', sec)) b.hidden = b !== nb.el;
+  const head = $('.phead', sec)!;
+  const html = headHTML(l);
+  head.innerHTML = html; head.dataset.h = html;
+  $$('.pane').forEach(p => p.classList.toggle('focus', p.dataset.leaf === focus));
+  renderSide(); renderTop(); save();
+  focusBody(l.id);
+}
+/** Close tab i of a pane; closing its last tab closes the pane. */
+function closeTab(lid: string, i: number) {
+  const l = findLeaf(lid);
+  if (!l) return;
+  if (l.tabs.length < 2) return closeLeaf(lid);
+  const [gone] = l.tabs.splice(i, 1);
+  endTerms([gone.v]);
+  if (l.cur >= l.tabs.length || l.cur > i) l.cur = Math.max(0, l.cur - 1);
+  renderAll();
+  focusBody(l.id);
+}
 function closeLeaf(id: string) {
-  if (layout.t === 'leaf') { layout.v = { k: 'empty' }; renderAll(); return; }
+  const gone = findLeaf(id);
+  if (gone) endTerms(gone.tabs.map(t => t.v));
+  if (layout.t === 'leaf') { layout = leaf({ k: 'empty' }); focus = layout.id; renderAll(); return; }
   layout = mapTree(layout, n => {
     if (n.t !== 'split') return undefined;
     if (n.a.t === 'leaf' && n.a.id === id) return n.b;
@@ -139,10 +212,13 @@ function showIn(v: View, where: 'focus' | 'right' = 'focus') {
     if (where === 'focus' && s) { switchTo(wsKeyOf(s)); driveTakeovers(); return; }
     if (s) v = { k: 'session', host: s.host, id: s.sessionId };
   }
-  const ex = leaves().find(l => sameView(l.v, v));
-  if (ex) { focus = ex.id; renderAll(); focusBody(ex.id); return; }
-  if (where === 'right') return splitLeaf(focus, 'row', v);
+  for (const l of leaves()) {
+    const i = l.tabs.findIndex(t => sameView(t.v, v));
+    if (i >= 0) { l.cur = i; focus = l.id; renderAll(); focusBody(l.id); return; }
+  }
   const f = findLeaf(focus) || leaves()[0];
+  // a terminal stays in its pane until that is closed: open beside it instead of replacing it
+  if (where === 'right' || f.v.k === 'term') return splitLeaf(f.id, 'row', v);
   f.v = v; focus = f.id; renderAll(); focusBody(f.id);
 }
 
@@ -208,16 +284,6 @@ function sessionItem(s: Session) {
     </div>
   </div>`;
 }
-function termItem(t: TermInfo) {
-  const cur = leaves().some(l => l.id === focus && l.v.k === 'term' && l.v.id === t.id);
-  return `<div class="item ${cur ? 'cur' : ''} ${t.alive ? '' : 'dim'}" data-act="openterm" data-id="${t.id}">
-    <span style="color:var(--muted);margin-top:1px">${ic('term', 'sm')}</span>
-    <div class="body"><div class="name"><span>${esc(hostOf(t.host)?.name ?? t.host)}</span>${t.alive ? '' : '<span class="badge stale">exited</span>'}</div>
-    <div class="meta">${esc(t.cwd || '~')}</div></div>
-    <div class="right"><span class="hov"><button class="iconbtn" style="width:22px;height:22px" data-act="sideterm" data-id="${t.id}" title="Open to the side">${ic('right', 'sm')}</button>
-    <button class="iconbtn" style="width:22px;height:22px" data-act="killterm" data-id="${t.id}" title="Close terminal">${ic('x', 'sm')}</button></span></div>
-  </div>`;
-}
 function hostHead(h: HostState) {
   const ok = h.reachable, lat = !h.polled ? '…' : !ok ? 'offline' : h.local ? '' : h.latencyMs + ' ms';
   const warn = h.noClaude ? 'claude not found' : ok && !h.loggedIn ? 'logged out' : '';
@@ -236,7 +302,6 @@ function renderSide() {
   const ss = allSessions();
   const c = (u: string) => ss.filter(s => s.ui === u).length;
   const problems = c('loggedout') + c('offline');
-  const shells = (S?.terms ?? []).filter(t => t.kind === 'shell');
   const hw = S?.hivewire;
   side.innerHTML = `
     <div class="brand"><button class="brandbtn" data-act="home" title="Home workspace"><img class="logo" src="swarmroom.png" alt=""><b>swarmroom</b></button><span class="sp"></span>
@@ -258,8 +323,6 @@ function renderSide() {
       </div>
       ${(S?.hosts ?? []).map(h => `<div class="host ${closedHosts.has(h.id) ? 'closed' : ''}">${hostHead(h)}
         <div class="items">${h.sessions.map(sessionItem).join('') || `<div class="none">${h.polled ? (h.reachable ? 'No sessions' : esc(h.error || 'unreachable')) : 'Checking…'}</div>`}</div></div>`).join('')}
-      <div class="sec">Terminals<span class="sp"></span><button class="iconbtn" data-act="newterm" title="New terminal">${ic('plus', 'sm')}</button></div>
-      <div style="margin:0 6px">${shells.map(termItem).join('') || '<div class="none">None open</div>'}</div>
       <div class="sec">Hosts<span class="sp"></span><button class="iconbtn" data-act="addhost" title="Add SSH host">${ic('plus', 'sm')}</button></div>
       <div class="none" style="padding-left:14px">${(S?.hosts.length ?? 1) - 1} SSH host${(S?.hosts.length ?? 1) - 1 === 1 ? '' : 's'} · <a href="#" data-act="addhost">Add host</a></div>
     </div>
@@ -402,6 +465,8 @@ function loader(el: HTMLElement, label: string) {
 function makeBody(l: Leaf, key: string): Body {
   const el = document.createElement('div');
   el.className = 'pbody';
+  const tid = l.tid;
+  el.dataset.tab = tid;
   const b: Body = { key, el, dispose() { b.tv?.dispose(); el.remove(); } };
   const v = l.v;
   if (v.k === 'session') {
@@ -419,10 +484,10 @@ function makeBody(l: Leaf, key: string): Body {
       if (focus === l.id) b.tv.focus();
     } else if (mode === 'attach' && s) {
       const ld = loader(el, `Attaching to ${s.name}…`);
-      const reattach = () => { bodies.get(l.id)?.dispose(); bodies.delete(l.id); refreshPanes(); };
+      const reattach = () => { bodies.get(tid)?.dispose(); bodies.delete(tid); refreshPanes(); };
       ld.onRetry(reattach);
       api.newTerm({ host: v.host, kind: 'attach', session: s.id, cols: 120, rows: 32 }).then(t => {
-        if (bodies.get(l.id) !== b) return;
+        if (bodies.get(tid) !== b) return;
         b.tv = new TermView(t.id);
         ld.set('Loading Claude Code…');
         b.tv.onFirstData = () => ld.done();
@@ -465,14 +530,18 @@ function makeBody(l: Leaf, key: string): Body {
       b.tv = new TermView(v.id);
       b.tv.onFirstData = () => ld.done();
       setTimeout(() => ld.done(), 3000); // a quiet shell may have printed nothing yet
-      b.tv.onExit = () => { /* the sidebar shows it exited */ };
+      b.tv.onExit = (why) => {
+        ld.done();
+        if (why === 'exited') { const ll = allLeaves().find(x => x.tabs.some(t => t.id === tid)); if (ll) closeTabById(ll, tid); return; }
+        el.insertAdjacentHTML('beforeend', card('Connection lost', 'swarmroom cannot reach this terminal any more.', `<button class="btn primary" data-act="reattach" data-leaf="${l.id}">${ic('refresh', 'sm')} Reconnect</button>`));
+      };
       el.prepend(b.tv.el);
     } else if (S && v.host && hostOf(v.host)?.reachable) {
       // swarmroom restarted (terminals live in its process): open a new shell in the same place
       loader(el, `Reopening a terminal on ${hostOf(v.host)?.name ?? v.host}…`);
       void openShell(v.host, v.cwd).then(t => { if (t) { v.id = t.id; save(); refreshPanes(); } });
     } else if (S) {
-      el.innerHTML = card('Terminal closed', 'This terminal no longer exists (closed, or swarmroom restarted).', `<button class="btn primary" data-act="emptyhere" data-leaf="${l.id}">Choose something else</button>`);
+      el.innerHTML = card('Terminal closed', 'This terminal no longer exists.', `<button class="btn primary" data-act="close" data-leaf="${l.id}">Close it</button>`);
     } else el.innerHTML = '<div class="loadingterm"><span class="spinner"></span></div>';
   } else if (v.k === 'pad') {
     el.append(iframe(padSrc()));
@@ -500,18 +569,33 @@ function emptyHTML(l: Leaf) {
 }
 function bodyFor(l: Leaf): Body {
   const key = bodyKey(l.v);
-  let b = bodies.get(l.id);
+  let b = bodies.get(l.tid);
   if (b && b.key === key) return b;
   b?.dispose();
   b = makeBody(l, key);
-  bodies.set(l.id, b);
+  bodies.set(l.tid, b);
   return b;
 }
 function gcBodies() {
-  const live = new Set(allLeaves().map(l => l.id));
+  const live = new Set(allLeaves().flatMap(l => l.tabs.map(t => t.id)));
   for (const [id, b] of bodies) if (!live.has(id)) { b.dispose(); bodies.delete(id); }
 }
-function focusBody(id: string) { requestAnimationFrame(() => bodies.get(id)?.tv?.focus()); }
+function focusBody(id: string) { requestAnimationFrame(() => bodies.get(findLeaf(id)?.tid ?? id)?.tv?.focus()); }
+/** Close a pane tab by its id, in whichever workspace it is (a terminal there exited). */
+function closeTabById(l: Leaf, tid: string) {
+  const i = l.tabs.findIndex(t => t.id === tid);
+  if (i < 0) return;
+  if (leaves().includes(l)) return closeTab(l.id, i);
+  // another workspace: edit its stored layout
+  if (l.tabs.length > 1) { l.tabs.splice(i, 1); if (l.cur >= l.tabs.length || l.cur > i) l.cur = Math.max(0, l.cur - 1); save(); return; }
+  for (const w of Object.values(workspaces)) {
+    if (!leaves(w.layout).includes(l)) continue;
+    if (w.layout === l) { w.layout = leaf({ k: 'empty' }); w.focus = w.layout.id; }
+    else w.layout = mapTree(w.layout, n => n.t === 'split' && (n.a === l || n.b === l) ? (n.a === l ? n.b : n.a) : undefined);
+    if (!leaves(w.layout).some(x => x.id === w.focus)) w.focus = leaves(w.layout)[0].id;
+  }
+  save();
+}
 
 // ================= pane headers =================
 function viewTitle(v: View, l?: Leaf) {
@@ -529,18 +613,35 @@ function viewTitle(v: View, l?: Leaf) {
   }
   return `${ic('layout')}<b>New pane</b>`;
 }
+/** Short tab label: icon and name, no badges. */
+function tabLabel(v: View) {
+  if (v.k === 'session') { const s = findSession(v.host, v.id); return `${s ? `<span class="sdot ${s.ui}"></span>` : ic('session', 'k-session')}<b>${esc(s?.name ?? v.id)}</b>`; }
+  if (v.k === 'term') { const t = termOf(v.id); return `${ic('term', 'k-term')}<b>${esc(t ? hostOf(t.host)?.name ?? t.host : 'terminal')}</b>`; }
+  if (v.k === 'pad') return `${ic('pad', 'k-pad')}<b>Promptpad</b>`;
+  if (v.k === 'hive') return `${ic('hive', 'k-hive')}<b>Hivewire</b>`;
+  return `${ic('layout')}<b>New tab</b>`;
+}
 function headHTML(l: Leaf) {
-  return `<div class="ttl">${viewTitle(l.v, l)}</div>
+  const title = l.tabs.length < 2 ? `<div class="ttl">${viewTitle(l.v, l)}</div>` : `<div class="ttl ptabs">${l.tabs.map((t, i) => i === l.cur
+    ? `<span class="ptab on" title="${esc(tabTitleText(t.v))}">${viewTitle(t.v, l)}<button class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</button></span>`
+    : `<button class="ptab" data-act="tab" data-leaf="${l.id}" data-i="${i}" title="${esc(tabTitleText(t.v))}">${tabLabel(t.v)}<span class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</span></button>`).join('')}</div>`;
+  return `${title}
     <div class="acts">
       <button class="iconbtn" data-act="split" data-dir="row" data-leaf="${l.id}" title="Split this pane right (Ctrl+\\)">${ic('right', 'sm')}</button>
       <button class="iconbtn" data-act="split" data-dir="col" data-leaf="${l.id}" title="Split this pane down (Ctrl+Shift+\\)">${ic('down', 'sm')}</button>
+      <button class="iconbtn" data-act="split" data-dir="tab" data-leaf="${l.id}" title="New tab in this pane">${ic('tab', 'sm')}</button>
       <button class="splitbtn" data-act="splitmenu" data-leaf="${l.id}" title="Open beside: Hivewire for this session, Promptpad, a terminal or another session">${ic('plus', 'sm')}${ic('chev', 'xs')}</button>
       <button class="iconbtn" data-act="max" data-leaf="${l.id}" title="${maxed ? 'Restore' : 'Maximize'}">${ic(maxed ? 'min' : 'max', 'sm')}</button>
-      <button class="iconbtn" data-act="close" data-leaf="${l.id}" title="Close pane">${ic('x', 'sm')}</button>
+      <button class="iconbtn" data-act="${l.tabs.length > 1 ? 'closetab' : 'close'}" data-leaf="${l.id}" data-i="${l.cur}" title="${l.tabs.length > 1 ? 'Close this tab' : 'Close pane'}">${ic('x', 'sm')}</button>
     </div>`;
 }
 
 // ================= stage =================
+function tabTitleText(v: View) {
+  const d = document.createElement('div');
+  d.innerHTML = tabLabel(v);
+  return d.textContent ?? '';
+}
 function paneEl(l: Leaf): HTMLElement {
   const sec = document.createElement('section');
   sec.className = 'pane' + (l.id === focus ? ' focus' : '');
@@ -548,7 +649,15 @@ function paneEl(l: Leaf): HTMLElement {
   const head = document.createElement('div');
   head.className = 'phead';
   head.innerHTML = headHTML(l);
-  sec.append(head, bodyFor(l).el);
+  const shown = bodyFor(l);
+  sec.append(head);
+  // other tabs that have been shown keep their bodies (hidden), in tab order
+  for (const t of l.tabs) {
+    const b = t.id === l.tid ? shown : bodies.get(t.id);
+    if (!b) continue;
+    b.el.hidden = b !== shown;
+    sec.append(b.el);
+  }
   return sec;
 }
 function nodeEl(n: Node): HTMLElement {
@@ -591,7 +700,7 @@ function wsBox(key: string): HTMLElement {
 }
 function renderStage() {
   const box = wsBox(current);
-  for (const l of leaves()) bodies.get(l.id)?.el.remove(); // detach so rebuilding does not destroy them
+  for (const l of leaves()) for (const t of l.tabs) bodies.get(t.id)?.el.remove(); // detach so rebuilding does not destroy them
   const m = maxed ? findLeaf(maxed) : null;
   box.replaceChildren(m ? paneEl(m) : nodeEl(layout));
   for (const b of $$('.wsbox', $('#stage')!)) b.hidden = b.dataset.ws !== current || !!full;
@@ -609,12 +718,13 @@ function refreshPanes() {
     const head = $('.phead', sec)!;
     const html = headHTML(l);
     if (head.dataset.h !== html) { head.innerHTML = html; head.dataset.h = html; }
-    const b = bodies.get(l.id);
+    const b = bodies.get(l.tid);
     if (!b || b.key !== bodyKey(l.v)) {
       // bodyFor disposes the old body (taking its element out), so put the new one in explicitly
       const nb = bodyFor(l);
-      for (const old of $$(':scope > .pbody', sec)) if (old !== nb.el) old.replaceWith();
+      for (const old of $$(':scope > .pbody', sec)) if (old !== nb.el && old.dataset.tab === l.tid) old.replaceWith();
       if (nb.el.parentElement !== sec) sec.append(nb.el);
+      for (const x of $$(':scope > .pbody', sec)) x.hidden = x !== nb.el;
     }
   }
 }
@@ -669,7 +779,7 @@ function splitMenu(btn: Element, lid: string) {
   const l = findLeaf(lid)!;
   const sess = l.v.k === 'session' ? findSession(l.v.host, l.v.id) : null;
   const host = sess?.host ?? (l.v.k === 'term' ? termOf(l.v.id)?.host : undefined) ?? 'local';
-  const html = `<div class="mseg"><button class="${splitDir === 'row' ? 'on' : ''}" data-pact="dir" data-d="row">${ic('right', 'sm')} Right</button><button class="${splitDir === 'col' ? 'on' : ''}" data-pact="dir" data-d="col">${ic('down', 'sm')} Down</button></div>
+  const html = `<div class="mseg"><button class="${splitDir === 'row' ? 'on' : ''}" data-pact="dir" data-d="row">${ic('right', 'sm')} Right</button><button class="${splitDir === 'col' ? 'on' : ''}" data-pact="dir" data-d="col">${ic('down', 'sm')} Down</button><button class="${splitDir === 'tab' ? 'on' : ''}" data-pact="dir" data-d="tab" title="Open it as another tab of this pane">${ic('tab', 'sm')} Tab</button></div>
     <div class="msep"></div>
     ${sess ? `<button class="mi" data-pact="hive-this"><span style="color:var(--hive)">${ic('hive')}</span>Hivewire · this session</button>` : ''}
     <button class="mi" data-pact="pad"><span style="color:var(--pad)">${ic('pad')}</span>Promptpad</button>
@@ -680,7 +790,13 @@ function splitMenu(btn: Element, lid: string) {
     <div class="msep"></div><button class="mi" data-pact="new">${ic('plus')}New session…</button>`;
   openPop(btn, html, 'right', async b => {
     const a = b.dataset.pact;
-    if (a === 'dir') { splitDir = b.dataset.d as 'row' | 'col'; splitMenu(btn, lid); return; }
+    if (a === 'dir') {
+      // update in place: redrawing the menu would detach the clicked button, and the page's
+      // click handler would then take the click as one outside the menu and close it
+      splitDir = b.dataset.d as 'row' | 'col' | 'tab';
+      for (const x of $$<HTMLElement>('[data-pact="dir"]', $('#pop')!)) x.classList.toggle('on', x.dataset.d === splitDir);
+      return;
+    }
     closePop();
     if (a === 'new') return newSession();
     if (a === 'hive-this' && sess) return splitLeaf(lid, splitDir, { k: 'hive', host: sess.host, id: sess.id });
@@ -723,7 +839,7 @@ function hostMenu(btn: Element, id: string) {
     closePop();
     const a = b.dataset.pact;
     if (a === 'new') newSession('', id);
-    if (a === 'term') { const t = await openShell(id); if (t) showIn({ k: 'term', id: t.id }); }
+    if (a === 'term') { const t = await openShell(id); if (t) splitLeaf(focus, 'col', { k: 'term', id: t.id }); }
     if (a === 'rm') { await api.delHost(id).catch(e => toast(errMsg(e), 'err')); poll(); }
   });
 }
@@ -974,17 +1090,7 @@ document.addEventListener('click', async e => {
     case 'side': e.stopPropagation(); showIn({ k: 'session', host, id }, 'right'); break;
     case 'smenu': e.stopPropagation(); sessionMenu(t, host, id); break;
     case 'hmenu': e.stopPropagation(); hostMenu(t, id); break;
-    case 'openterm': {
-      if (target.closest('[data-act="sideterm"],[data-act="killterm"]')) return;
-      stash();
-      const where = Object.entries(workspaces).find(([, w]) => leaves(w.layout).some(l => l.v.k === 'term' && l.v.id === id));
-      if (where) { switchTo(where[0]); const l = leaves().find(x => x.v.k === 'term' && x.v.id === id); if (l) { focus = l.id; renderAll(); focusBody(l.id); } }
-      else showIn({ k: 'term', id });
-      break;
-    }
     case 'home': switchTo('home'); break;
-    case 'sideterm': showIn({ k: 'term', id }, 'right'); break;
-    case 'killterm': await api.killTerm(id).catch(() => {}); poll(); break;
     case 'togglehost': {
       if (target.closest('[data-act="newsession"],[data-act="hmenu"],[data-act="hostlogin"]')) return;
       if (closedHosts.has(id)) closedHosts.delete(id); else closedHosts.add(id);
@@ -1005,7 +1111,9 @@ document.addEventListener('click', async e => {
     case 'exitfull': full = null; renderAll(); break;
     case 'pinfull': { const k = full!; full = null; splitLeaf(focus, 'row', k === 'pad' ? { k: 'pad' } : isRemote(fullHive) ? { k: 'hive', host: fullHive } : { k: 'hive' }); break; }
     case 'splitmenu': splitMenu(t, t.dataset.leaf!); break;
-    case 'split': splitLeaf(t.dataset.leaf!, t.dataset.dir as 'row' | 'col', { k: 'empty' }); break;
+    case 'split': splitLeaf(t.dataset.leaf!, t.dataset.dir as 'row' | 'col' | 'tab', { k: 'empty' }); break;
+    case 'tab': if (!target.closest('[data-act="closetab"]')) showTab(t.dataset.leaf!, +t.dataset.i!); break;
+    case 'closetab': e.stopPropagation(); closeTab(t.dataset.leaf!, +t.dataset.i!); break;
     case 'max': maxed = maxed ? null : t.dataset.leaf!; focus = t.dataset.leaf!; renderAll(); break;
     case 'close': closeLeaf(t.dataset.leaf!); break;
     case 'hiveside': {
@@ -1031,7 +1139,7 @@ document.addEventListener('click', async e => {
     }
     case 'fillsess': { const l = findLeaf(t.dataset.leaf!)!; { const s = findSession(host, id); if (s) wantTake.add(wsKeyOf(s)); l.v = { k: 'session', host, id: s?.sessionId ?? id }; setTimeout(driveTakeovers); } focus = l.id; renderAll(); focusBody(l.id); break; }
     case 'emptyhere': { const l = findLeaf(t.dataset.leaf!)!; l.v = { k: 'empty' }; renderAll(); break; }
-    case 'reattach': { const l = findLeaf(t.dataset.leaf!); if (l) { bodies.get(l.id)?.dispose(); bodies.delete(l.id); renderStage(); } break; }
+    case 'reattach': { const l = findLeaf(t.dataset.leaf!); if (l) { bodies.get(l.tid)?.dispose(); bodies.delete(l.tid); renderStage(); } break; }
     case 'take': { const l = findLeaf(t.dataset.leaf!); if (l?.v.k === 'session') { const s = findSession(l.v.host, l.v.id); if (s) takeOver(s); } break; }
     case 'takenow': { const l = findLeaf(t.dataset.leaf!); if (l?.v.k === 'session') { const s = findSession(l.v.host, l.v.id); if (s) takeOver(s, true); } break; }
     case 'canceltake': takeovers.delete(takeKey(host, id)); refreshPanes(); break;
@@ -1108,12 +1216,29 @@ async function poll(force = false) {
         if (s) { stash(); load(wsKeyOf(s)); }
       }
       renderAll();
+      endUnshownTerms();
     } else {
       renderSide(); renderTop(); renderStatus(); refreshPanes();
     }
     driveTakeovers();
   } catch { /* keep the last state; the status bar shows hosts */ }
   finally { polling = false; }
+}
+
+window.addEventListener('swarmroom:copied', e => toast(`Copied ${(e as CustomEvent<number>).detail} character${(e as CustomEvent<number>).detail === 1 ? '' : 's'}`));
+
+/** Terminals live in pane tabs; one that no tab shows (its pane closed before terminals ended with
+ *  it, or a pane that was never saved) would run unseen forever. End those, once, when the layout
+ *  has just been loaded fresh. Only ones older than two minutes: a terminal just opened on another
+ *  device may not be in the stored layout yet. */
+function endUnshownTerms() {
+  const shown = new Set(allLeaves().flatMap(l => l.tabs.map(t => t.v)).filter(v => v.k === 'term').map(v => (v as { id: string }).id));
+  for (const t of S?.terms ?? []) {
+    if (t.kind !== 'shell' || !t.mine || shown.has(t.id)) continue; // another swarmroom's terminal: its layouts, not ours
+    const at = Date.parse(t.started);
+    if (!(Date.now() - at >= 120000)) continue; // unknown or recent: leave it
+    void api.killTerm(t.id).catch(() => {});
+  }
 }
 
 document.documentElement.dataset.theme = theme;

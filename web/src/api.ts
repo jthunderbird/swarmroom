@@ -15,7 +15,7 @@ export interface HostState {
   agent: boolean; // swarmroom's agent there is connected
   sessions: Session[];
 }
-export interface TermInfo { id: string; host: string; kind: 'shell' | 'attach'; session?: string; title: string; cwd?: string; alive: boolean; started: string; viewers: number }
+export interface TermInfo { id: string; host: string; kind: 'shell' | 'attach'; session?: string; title: string; cwd?: string; alive: boolean; started: string; viewers: number; mine?: boolean }
 export interface State {
   version: string; hosts: HostState[]; terms: TermInfo[];
   hivewire: { running: boolean; error?: string };

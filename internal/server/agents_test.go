@@ -1,6 +1,7 @@
 package server
 
 import (
+	"github.com/jthunderbird/swarmroom/internal/agent"
 	"regexp"
 	"testing"
 )
@@ -28,5 +29,31 @@ func TestAgentTermID(t *testing.T) {
 func TestNewUUID(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(newUUID()) {
 		t.Fatal("not a v4 uuid")
+	}
+}
+
+func TestShouldUpgrade(t *testing.T) {
+	hi := func(ver, rel string) agent.Hello { return agent.Hello{Version: ver, Release: rel, Upgrade: true} }
+	cases := []struct {
+		name    string
+		hi      agent.Hello
+		want    string
+		release string
+		up      bool
+	}{
+		{"same binary", hi("aaa", "v0.0.6"), "aaa", "v0.0.6", false},
+		{"same release, other binary (full vs bundled agent)", hi("aaa", "v0.0.6"), "bbb", "v0.0.6", false},
+		{"agent newer", hi("aaa", "v0.0.7"), "bbb", "v0.0.6", false},
+		{"agent older", hi("aaa", "v0.0.6"), "bbb", "v0.0.7", true},
+		{"agent from before releases were reported", hi("aaa", ""), "bbb", "v0.0.7", true},
+		{"development build", hi("aaa", "v0.0.6"), "bbb", "v0.0.6-2-gabc-dirty", true},
+		{"cannot upgrade (Windows, holding programs)", agent.Hello{Version: "aaa", Release: "v0.0.5"}, "bbb", "v0.0.7", false},
+		{"two-digit patch", hi("aaa", "v0.0.9"), "bbb", "v0.0.10", true},
+		{"later commit on the same tag", hi("aaa", "v0.0.6-1-gaaa"), "bbb", "v0.0.6-4-gbbb", true},
+	}
+	for _, c := range cases {
+		if got := shouldUpgrade(c.hi, c.want, c.release); got != c.up {
+			t.Errorf("%s: shouldUpgrade = %v, want %v", c.name, got, c.up)
+		}
 	}
 }

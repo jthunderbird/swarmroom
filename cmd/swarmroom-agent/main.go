@@ -13,6 +13,7 @@ import (
 var version = "dev" // the release; the agent's own version is its hash (agent.SelfVersion)
 
 func main() {
+	agent.Release = version
 	args := os.Args[1:]
 	if len(args) > 0 && args[0] == "--version" {
 		println("swarmroom-agent", version, agent.SelfVersion())

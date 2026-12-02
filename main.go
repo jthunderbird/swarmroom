@@ -42,6 +42,7 @@ func main() {
 		askpass()
 		return
 	}
+	agent.Release = version
 	// swarmroom agent …: the terminal holder (see internal/agent)
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
 		os.Exit(agent.Main(os.Args[2:]))

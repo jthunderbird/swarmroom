@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 //go:embed all:bundle
@@ -42,7 +43,20 @@ type Status struct {
 type Pad struct {
 	dir string // workspace files and kv.json
 	mu  sync.Mutex
+
+	leaseMu sync.Mutex
+	leases  map[string]lease
 }
+
+// lease: which promptpad window syncs a GitHub-linked workspace (see Pad.lease).
+type lease struct {
+	id    string
+	until time.Time
+}
+
+// leaseTTL: the holder renews on every sync (at least every 15 s while it runs, about once a minute
+// in a background browser tab); a window that closed without giving it up loses it after this.
+const leaseTTL = 75 * time.Second
 
 // New returns the embedded promptpad keeping its files in dir.
 func New(dir string) *Pad {
@@ -67,6 +81,8 @@ func (p *Pad) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.sig(w, r)
 	case "/api/kv":
 		p.kv(w, r)
+	case "/api/lease":
+		p.lease(w, r)
 	case "/api/ghpost":
 		ghPost(w, r)
 	default:
@@ -181,6 +197,45 @@ func (p *Pad) kv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// lease hands out which promptpad window syncs a GitHub-linked workspace with GitHub. Every window
+// on this host (a pane per workspace, browser tabs, other devices) edits the same file, so only one
+// may sync it: two would each merge against their own base and turn a paragraph that one pushed
+// half-typed into a conflict in the other. POST ?key=&id= answers "held" (this window syncs; the
+// lease is renewed) or "other"; &release=1 gives it up.
+func (p *Pad) lease(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method", 405)
+		return
+	}
+	q := r.URL.Query()
+	key, id := q.Get("key"), q.Get("id")
+	if key == "" || id == "" {
+		http.Error(w, "key and id", 400)
+		return
+	}
+	p.leaseMu.Lock()
+	defer p.leaseMu.Unlock()
+	if p.leases == nil {
+		p.leases = map[string]lease{}
+	}
+	now := time.Now()
+	cur, ok := p.leases[key]
+	w.Header().Set("Cache-Control", "no-store")
+	if q.Has("release") {
+		if ok && cur.id == id {
+			delete(p.leases, key)
+		}
+		_, _ = w.Write([]byte("other"))
+		return
+	}
+	if ok && cur.id != id && now.Before(cur.until) {
+		_, _ = w.Write([]byte("other"))
+		return
+	}
+	p.leases[key] = lease{id: id, until: now.Add(leaseTTL)}
+	_, _ = w.Write([]byte("held"))
 }
 
 // ghPost makes promptpad's GitHub sign-in (OAuth device flow) requests for it: those two

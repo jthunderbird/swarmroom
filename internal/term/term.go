@@ -28,6 +28,9 @@ type Info struct {
 	Viewers int       `json:"viewers"`
 	Orphan  bool      `json:"orphan,omitempty"` // agent: still running, but its terminal is gone
 	PID     int       `json:"pid,omitempty"`    // agent: the program's process id
+	// Mine: this swarmroom opened it. An agent can be shared by several swarmrooms (this
+	// computer's, and others reaching the host over ssh), each with its own layouts.
+	Mine bool `json:"mine,omitempty"`
 }
 
 // Term is one running program.
