@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jthunderbird/swarmroom/internal/usage"
 	"io"
 	"net"
 	"os/exec"
@@ -162,6 +163,15 @@ func (c *Client) Run(cmd []string, stdin string, timeout time.Duration) (RunResu
 	var r RunResult
 	err := c.call(Req{Op: "run", Cmd: cmd, Stdin: stdin, Timeout: int(timeout / time.Second)}, &r)
 	return r, err
+}
+
+// Tools lists the coding tools installed on the agent's computer and their plan usage.
+func (c *Client) Tools() ([]usage.Tool, error) {
+	var r struct {
+		Tools []usage.Tool `json:"tools"`
+	}
+	err := c.call(Req{Op: "tools"}, &r)
+	return r.Tools, err
 }
 
 // Upgrade replaces the agent with bin in place (unix). The connection drops when it works;

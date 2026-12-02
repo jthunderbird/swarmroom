@@ -16,7 +16,7 @@ var LeakedEnv = map[string]bool{
 
 // Req is the first line of every stream.
 type Req struct {
-	// Op: hello | ls | start | attach | resize | kill | snap | run | http | upgrade | shutdown
+	// Op: hello | ls | start | attach | resize | kill | snap | run | http | tools | upgrade | shutdown
 	Op      string            `json:"op"`
 	ID      string            `json:"id,omitempty"`
 	Cmd     []string          `json:"cmd,omitempty"`

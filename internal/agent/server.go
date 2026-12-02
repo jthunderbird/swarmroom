@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jthunderbird/swarmroom/internal/usage"
 	"io"
 	"log"
 	"net"
@@ -355,6 +356,10 @@ func (a *agent) serveStream(st net.Conn) {
 		}
 	case "run":
 		reply(st, run(r))
+	case "tools":
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		reply(st, map[string]any{"tools": usage.Collect(ctx)})
+		cancel()
 	case "upgrade":
 		if len(r.Cmd) != 1 {
 			replyErr(st, errors.New("upgrade needs the new binary"))

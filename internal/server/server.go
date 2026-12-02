@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"github.com/jthunderbird/swarmroom/internal/usage"
 	"io"
 	"io/fs"
 	"log"
@@ -46,7 +47,8 @@ type Server struct {
 	mu        sync.Mutex
 	snaps     map[string]claude.Snapshot
 	titlesAt  map[string]time.Time
-	takeovers map[string]bool // host|sessionId being taken over
+	tools     map[string][]usage.Tool // per host: coding tools installed there and their plan usage
+	takeovers map[string]bool         // host|sessionId being taken over
 	harn      map[string]harness.Result
 	ocAt      map[string]time.Time // last OpenCode session list per host
 	kick      chan struct{}
@@ -70,8 +72,9 @@ func (s *Server) allHosts() []hosts.Host {
 
 // New builds a server and starts polling hosts.
 func New(cfg *config.Store, h *hive.Hive, p *pad.Pad) *Server {
-	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, harn: map[string]harness.Result{}, ocAt: map[string]time.Time{}, takeovers: map[string]bool{}, passwords: map[string]string{}, kick: make(chan struct{}, 1)}
+	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, tools: map[string][]usage.Tool{}, harn: map[string]harness.Result{}, ocAt: map[string]time.Time{}, takeovers: map[string]bool{}, passwords: map[string]string{}, kick: make(chan struct{}, 1)}
 	go s.pollLoop()
+	go s.toolsLoop()
 	return s
 }
 
@@ -139,6 +142,41 @@ func (s *Server) pollLoop() {
 		case <-tick.C:
 		case <-s.kick:
 		}
+	}
+}
+
+func nonNil(t []usage.Tool) []usage.Tool {
+	if t == nil {
+		return []usage.Tool{}
+	}
+	return t
+}
+
+// toolsLoop keeps each host's list of coding tools and their plan usage fresh: this computer's
+// directly, a remote host's through its agent (which reads that host's own files).
+func (s *Server) toolsLoop() {
+	for {
+		for _, h := range s.allHosts() {
+			go func(h hosts.Host) {
+				var t []usage.Tool
+				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+				defer cancel()
+				if h.Local() {
+					t = usage.Collect(ctx)
+				} else if c := s.connectedAgent(h.ID); c != nil {
+					var err error
+					if t, err = c.Tools(); err != nil {
+						return // an older agent without this: keep what we had
+					}
+				} else {
+					return
+				}
+				s.mu.Lock()
+				s.tools[h.ID] = t
+				s.mu.Unlock()
+			}(h)
+		}
+		time.Sleep(20 * time.Second)
 	}
 }
 
@@ -227,6 +265,8 @@ type hostState struct {
 	Local      bool   `json:"local"`
 	claude.Snapshot
 	Polled bool `json:"polled"`
+	// Tools are the coding tools installed on the host (Claude Code, Codex, ...) and their plan usage.
+	Tools []usage.Tool `json:"tools"`
 	// Agent is true when swarmroom's agent there is connected (remote hivewire needs it).
 	Agent bool `json:"agent"`
 }
@@ -258,7 +298,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		h.Password = "" // never sent to the browser
 		low := strings.ToLower(snap.Error)
 		needs := !snap.Reachable && ok && (strings.Contains(low, "permission denied") || strings.Contains(low, "authentication"))
-		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok, Agent: s.connectedAgent(h.ID) != nil})
+		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok, Agent: s.connectedAgent(h.ID) != nil, Tools: nonNil(s.tools[h.ID])})
 	}
 	s.mu.Unlock()
 	terms := append(s.terms.List(), aterms...)
