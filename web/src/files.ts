@@ -45,12 +45,14 @@ export class FileBrowser {
   private transfers = new Map<number, { name: string; pct: number }>();
   private tid = 0;
   private root: HTMLElement;
+  /** The browser's element, to put back where it was shown before. */
+  get el(): HTMLElement { return this.root; }
 
-  constructor(el: HTMLElement, private c: FilesCtx) {
+  constructor(parent: HTMLElement, private c: FilesCtx) {
     this.root = document.createElement('div');
     this.root.className = 'fb';
     this.root.tabIndex = 0;
-    el.append(this.root);
+    parent.append(this.root);
     this.root.addEventListener('keydown', e => this.key(e));
     this.root.addEventListener('click', e => this.click(e));
     this.root.addEventListener('dblclick', e => this.dbl(e));

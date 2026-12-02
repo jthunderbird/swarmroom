@@ -172,7 +172,8 @@ export class TermView {
     const ws = new WebSocket(`${proto}//${location.host}${base}api/ws?id=${encodeURIComponent(this.id)}${size}`);
     ws.binaryType = 'arraybuffer';
     let first = true;
-    ws.onopen = () => { this.retry = 0; if (this.opened) this.resize(); };
+    // a view that follows another's size must not answer a reconnect by claiming its own
+    ws.onopen = () => { this.retry = 0; if (this.opened && !this.following) this.resize(); };
     ws.onmessage = ev => {
       if (typeof ev.data === 'string') {
         try { const m = JSON.parse(ev.data); if (m.type === 'size') this.follow(m.cols, m.rows); } catch { /* ignore */ }

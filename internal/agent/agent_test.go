@@ -263,3 +263,37 @@ func TestFiles(t *testing.T) {
 		t.Fatal("missing file did not fail")
 	}
 }
+
+// With two viewers on one terminal, a query's answer must reach the program once, from the
+// viewer that last typed, and mouse movement over the other must not reach it at all.
+func TestOnlyOneViewerAnswers(t *testing.T) {
+	cl := startAgent(t)
+	i, err := cl.Start(Req{Cmd: []string{"cat", "-v"}, Cols: 80, Rows: 24, Meta: map[string]string{"kind": "shell"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := cl.Attach(i.ID, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := cl.Attach(i.ID, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	_, _ = a.Write([]byte("typed-by-a\r")) // a is the viewer in use
+	waitFor(t, "a typed", func() bool { return strings.Contains(screenOf(t, cl, i.ID), "typed-by-a") })
+	_, _ = b.Write([]byte("\x1b[24;80R\x1b[?1;2c\x1b[<35;5;5M")) // b's terminal answers a query and sees the pointer
+	_, _ = a.Write([]byte("\r"))
+	time.Sleep(300 * time.Millisecond)
+	if s := screenOf(t, cl, i.ID); strings.Contains(s, "24;80R") || strings.Contains(s, "1;2c") || strings.Contains(s, "35;5;5") {
+		t.Fatalf("a viewer in the background reached the program:\n%s", s)
+	}
+	_, _ = a.Write([]byte("\x1b[24;80R")) // the viewer in use does answer
+	waitFor(t, "a's answer", func() bool { return strings.Contains(screenOf(t, cl, i.ID), "24;80R") })
+	_, _ = b.Write([]byte("now-b\r")) // b types: it answers from now on
+	waitFor(t, "b typed", func() bool { return strings.Contains(screenOf(t, cl, i.ID), "now-b") })
+	_, _ = b.Write([]byte("\x1b[?1;2c"))
+	waitFor(t, "b's answer", func() bool { return strings.Contains(screenOf(t, cl, i.ID), "1;2c") })
+}

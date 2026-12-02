@@ -37,7 +37,7 @@ img.logo{width:26px;height:26px;border-radius:8px;display:block}
 .ldbar i{position:absolute;inset:0 auto 0 0;width:35%;border-radius:3px;background:var(--accent);animation:ldmove 1.3s ease-in-out infinite}
 @keyframes ldmove{0%{left:-35%}100%{left:100%}}
 .wsbox{flex:1;display:flex;min-width:0;min-height:0}
-.wsbox[hidden]{display:none}
+.wsbox[hidden]{display:flex;flex:0 0 0;width:0;min-width:0;overflow:hidden;visibility:hidden;pointer-events:none} /* not display:none: embedded pages (promptpad) keep their scroll position */
 .wsbox>.split,.wsbox>.pane{flex:1}
 #stage{position:relative}
 #stage>.full{position:absolute;inset:8px;z-index:5}
