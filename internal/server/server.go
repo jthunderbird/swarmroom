@@ -287,7 +287,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 			snap.Sessions = []claude.Session{}
 		}
 		if m := held[h.ID]; len(m) > 0 {
-			ss := append([]claude.Session(nil), snap.Sessions...)
+			ss := append([]claude.Session{}, snap.Sessions...) // not nil: it must be [] in the JSON, not null
 			for i := range ss {
 				ss[i].Held = m[ss[i].PID]
 				if ss[i].Held == "" && ss[i].Harness != "" && m[ss[i].PPID] != "" {

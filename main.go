@@ -34,6 +34,8 @@ var version = "dev"
 type app struct {
 	url  string
 	stop func()
+	// window is the app window openUI started, when swarmroom can tell that it was closed.
+	window *exec.Cmd
 }
 
 func main() {
@@ -65,14 +67,23 @@ func main() {
 	setupLogging()
 	forgetParentSession()
 
+	// One swarmroom per settings folder on Windows (it lives in the tray): starting it again just
+	// shows the window of the one that runs.
+	if u := runningElsewhere(*cfgPath); u != "" {
+		if *open {
+			openUI(u)
+		}
+		return
+	}
 	a, err := start(*listen, *noHive, *cfgPath)
 	if err != nil {
 		fatal(err)
 	}
 	if *open {
-		openUI(a.url)
+		a.window = openUI(a.url)
 	}
-	// On Windows this is the tray icon (blocks until Quit); elsewhere it waits for Ctrl+C.
+	// On Windows this is the tray icon (blocks until Quit, or until the window is closed);
+	// elsewhere it waits for Ctrl+C.
 	runShell(a)
 	a.stop()
 }
@@ -105,7 +116,10 @@ func start(listen string, noHive bool, cfgPath string) (*app, error) {
 	url := fmt.Sprintf("http://localhost:%d/", port)
 	log.Printf("swarmroom %s serving on %s (open %s; from other machines use this computer's address)", version, ln.Addr(), url)
 	fmt.Printf("swarmroom %s\n  open: %s\n  listening on %s; from other devices use http://<this machine>:%d/\n", version, url, ln.Addr(), port)
+	urlFile := filepath.Join(filepath.Dir(cfgPath), "swarmroom.url")
+	_ = os.WriteFile(urlFile, []byte(url), 0o600)
 	return &app{url: url, stop: func() {
+		_ = os.Remove(urlFile)
 		sctx, c := context.WithTimeout(context.Background(), 3*time.Second)
 		defer c()
 		_ = hs.Shutdown(sctx)
@@ -175,9 +189,13 @@ func waitForSignal() {
 }
 
 // openUI prefers a chromeless app window (Edge or Chrome --app) and falls back to the default browser.
-func openUI(url string) {
+//
+// On Windows the window gets a browser profile of its own, so it is a browser process of its own:
+// when it ends, the window was closed. The command is returned for that; nil means swarmroom
+// cannot tell (the default browser).
+func openUI(url string) *exec.Cmd {
 	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
-		return
+		return nil
 	}
 	var candidates []string
 	switch runtime.GOOS {
@@ -200,14 +218,19 @@ func openUI(url string) {
 	}
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {
-			cmd := exec.Command(c, "--app="+url, "--new-window")
+			args := []string{"--app=" + url, "--new-window"}
+			if runtime.GOOS == "windows" {
+				args = append(args, "--user-data-dir="+filepath.Join(config.Dir(), "window"), "--no-first-run", "--no-default-browser-check")
+			}
+			cmd := exec.Command(c, args...)
 			hosts.NoWindow(cmd)
 			if cmd.Start() == nil {
-				return
+				return cmd
 			}
 		}
 	}
 	openBrowser(url)
+	return nil
 }
 
 func openBrowser(url string) {

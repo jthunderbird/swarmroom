@@ -199,7 +199,7 @@ kbd{font:500 10.5px var(--mono);color:var(--muted);border:1px solid var(--border
 .splitbtn{display:flex;align-items:center;gap:2px;padding:0 6px;height:26px;border-radius:7px;color:var(--muted);font-size:11.5px;font-weight:500}
 .splitbtn:hover{background:var(--hover);color:var(--text)}
 .pbody{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}
-.pbody[hidden]{display:none!important}
+.pbody[hidden]{display:flex!important;flex:0 0 0!important;height:0;min-height:0;overflow:hidden;visibility:hidden;pointer-events:none} /* kept laid out at no size, so a hidden tab's page keeps its scroll position */
 .ttl.ptabs{gap:2px;overflow-x:auto;scrollbar-width:none}
 .ttl.ptabs::-webkit-scrollbar{display:none}
 .ptab{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 4px 0 8px;border-radius:6px;border:1px solid transparent;background:none;color:var(--muted);font:inherit;cursor:pointer;white-space:nowrap;flex:none;max-width:260px;overflow:hidden}
@@ -486,3 +486,5 @@ select.hivehost{margin-left:8px;background:var(--panel);border:1px solid var(--b
 .fb-path .pedit:hover{color:var(--text);background:var(--elev)}
 .rcpill.can{cursor:pointer}
 .rcpill.can:hover{color:var(--text);border-color:var(--accent-ring);background:var(--accent-bg)}
+.uspend{display:flex;gap:10px;margin:3px 0 0 21px;font:500 10.5px/14px Inter,sans-serif;color:var(--muted);flex-wrap:wrap}
+.uspend i{font-style:normal;color:var(--faint)}

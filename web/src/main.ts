@@ -85,7 +85,9 @@ function switchTo(key: string) {
   if (key === current) { renderAll(); return; }
   stash(); load(key); renderAll(); focusBody(focus);
 }
-let full: 'pad' | 'hive' | null = null;
+let full: 'pad' | 'hive' | 'files' | null = null;
+let fullFiles = 'local'; // host shown in the Files page
+const filePages: Record<string, FileBrowser> = {};
 let fullHive = ''; // host shown in the full-screen hivewire
 let theme: 'dark' | 'light' = (ls.get('swarmroom.theme') as 'dark' | 'light') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 const closedHosts = new Set<string>(JSON.parse(ls.get('swarmroom.closedHosts') || '[]'));
@@ -312,6 +314,7 @@ function until(at: number) {
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
   return d ? `${d}d${h}h` : h ? `${h}h${m}m` : `${m}m`;
 }
+const tokens = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M tok' : n >= 1e3 ? Math.round(n / 1e3) + 'K tok' : n + ' tok';
 const usageClass = (p: number) => p >= 80 ? 'bad' : p >= 50 ? 'warn' : 'ok';
 /** Bottom of the sidebar: the coding tools installed on the host you are looking at, and plan usage where there is some. */
 function toolsPanel() {
@@ -328,7 +331,8 @@ function toolsPanel() {
       const tip = `${w.label} window: ${p}% used${w.resetsAt ? `, resets in ${until(w.resetsAt)}` : ''}${t.estimated ? ' (last known)' : ''}`;
       return `<div class="ubar" title="${esc(tip)}"><span class="ul">${esc(w.label)}</span><span class="bar"><i class="${usageClass(w.pct)}" style="width:${Math.max(p, 2)}%"></i></span><span class="up">${p}%</span><span class="ur">${w.resetsAt ? until(w.resetsAt) : ''}</span></div>`;
     }).join('');
-    return `<div class="tool ${t.signedIn ? '' : 'dim'}"><div class="th"><span class="toolmark lg" title="${esc(t.name)}">${logo(t.id)}</span><b>${esc(t.name)}</b><small>${esc(sub)}</small></div>${bars}</div>`;
+    const spend = (t.spend ?? []).map(x => `<span title="${esc(x.label)}: ${x.tokens.toLocaleString()} tokens${x.cost ? ', $' + x.cost.toFixed(2) : ''}"><i>${esc(x.label)}</i> ${tokens(x.tokens)}${x.cost ? ' · $' + (x.cost < 10 ? x.cost.toFixed(2) : Math.round(x.cost)) : ''}</span>`).join('');
+    return `<div class="tool ${t.signedIn ? '' : 'dim'}"><div class="th"><span class="toolmark lg" title="${esc(t.name)}">${logo(t.id)}</span><b>${esc(t.name)}</b><small>${esc(sub)}</small></div>${bars}${spend ? `<div class="uspend">${spend}</div>` : ''}</div>`;
   }).join('');
   return `<div class="tools">${h.local ? '' : `<div class="toolshost">${ic('server', 'xs')} ${esc(h.name)}</div>`}${rows}</div>`;
 }
@@ -347,7 +351,7 @@ function renderSide() {
         <span class="glyph">${ic('pad', 'lg')}</span><span class="t"><b>Promptpad</b><small>${S?.pad.version ? 'your unsent prompts · ' + esc(S.pad.version) : esc(S?.pad.error || '')}</small></span><kbd>Alt P</kbd></button>
       <button class="appbtn hive ${full === 'hive' ? 'on' : ''}" data-act="full" data-app="hive">
         <span class="glyph">${ic('hive', 'lg')}</span><span class="t"><b>Hivewire</b><small>${hw?.running ? '<span class="livedot"></span>live subagents' : '<span class="livedot off"></span>off'}</small></span><kbd>Alt H</kbd></button>
-    <button class="appbtn files" data-act="files" data-host="local" title="Browse and transfer files on this computer"><span class="glyph">${ic('folder', 'lg')}</span><span class="t"><b>Files</b><small>this computer</small></span></button>
+    <button class="appbtn files ${full === 'files' ? 'on' : ''}" data-act="full" data-app="files" data-host="local" title="Browse and transfer files on this computer"><span class="glyph">${ic('folder', 'lg')}</span><span class="t"><b>Files</b><small>this computer</small></span></button>
     </div>
     <button class="search" data-act="palette">${ic('search', 'sm')}<span>Search sessions, run command…</span><kbd>Ctrl ⇧ K</kbd></button>
     <div class="scroll">
@@ -716,9 +720,33 @@ function nodeEl(n: Node): HTMLElement {
   d.append(ca, g, cb);
   return d;
 }
-function fullEl(app: 'pad' | 'hive') {
+function filesPicker() {
+  return `<select class="hivehost" data-fileshost="1" title="Browse files on this host">${(S?.hosts ?? []).map(h => `<option value="${esc(h.id)}"${h.id === fullFiles ? ' selected' : ''}>${esc(h.name)}${h.local ? ' (this computer)' : ''}</option>`).join('')}</select>`;
+}
+function fullEl(app: 'pad' | 'hive' | 'files') {
   const d = document.createElement('div');
   d.className = 'full';
+  if (app === 'files') {
+    d.innerHTML = `<div class="fullhead">
+      <button class="btn ghost sm" data-act="exitfull">${ic('back', 'sm')} Back to layout</button>
+      <span style="color:var(--accent)">${ic('folder', 'lg')}</span><b>Files</b>${filesPicker()}
+      <span class="hide-narrow" style="color:var(--faint)">upload, download and move files, on any host</span>
+      <span class="sp"></span>
+      <button class="btn sm" data-act="pinfull">${ic('right', 'sm')} Open as split pane</button><kbd class="hide-narrow">Esc</kbd></div>`;
+    const body = document.createElement('div');
+    body.className = 'pbody';
+    const host = fullFiles;
+    const box = document.createElement('div');
+    box.style.cssText = 'position:absolute;inset:0';
+    body.append(box);
+    // one browser per host, remembered while swarmroom is open (it keeps its folder and selection)
+    const prev = filePages[host];
+    const fb = prev ?? new FileBrowser(box, { host, hostName: hostOf(host)?.name ?? host, onPath: () => {}, toast });
+    if (prev) box.append(prev.el);
+    filePages[host] = fb;
+    d.append(body);
+    return d;
+  }
   const isPad = app === 'pad';
   d.innerHTML = `<div class="fullhead">
       <button class="btn ghost sm" data-act="exitfull">${ic('back', 'sm')} Back to layout</button>
@@ -745,9 +773,19 @@ function wsBox(key: string): HTMLElement {
 }
 function renderStage() {
   const box = wsBox(current);
-  for (const l of leaves()) for (const t of l.tabs) bodies.get(t.id)?.el.remove(); // detach so rebuilding does not destroy them
   const m = maxed ? findLeaf(maxed) : null;
-  box.replaceChildren(m ? paneEl(m) : nodeEl(layout));
+  // Take a pane out of the page and put it back and an embedded page (promptpad) reloads and
+  // loses its place. So the layout is only rebuilt when its structure changed (not for a focus,
+  // a resize or coming back to this workspace); otherwise the panes are just refreshed.
+  const sig = JSON.stringify([maxed, layout, 'r'], (k, v) => k === 'ratio' || k === 'path' ? undefined : v);
+  if (box.dataset.sig === sig && box.firstChild) {
+    refreshPanes();
+    for (const p of $$('.pane', box)) p.classList.toggle('focus', p.dataset.leaf === focus);
+  } else {
+    for (const l of leaves()) for (const t of l.tabs) bodies.get(t.id)?.el.remove(); // detach so rebuilding does not destroy them
+    box.replaceChildren(m ? paneEl(m) : nodeEl(layout));
+    box.dataset.sig = sig;
+  }
   for (const b of $$('.wsbox', $('#stage')!)) b.hidden = b.dataset.ws !== current || !!full;
   for (const b of $$('.wsbox', $('#stage')!)) if (b.dataset.ws !== current && !workspaces[b.dataset.ws!]) b.remove();
   $('#stage > .full')?.remove();
@@ -1139,6 +1177,7 @@ document.addEventListener('change', e => {
   const t = e.target as HTMLSelectElement;
   if (!t.matches?.('select.hivehost')) return;
   const host = isRemote(t.value) ? t.value : undefined;
+  if (t.dataset.fileshost) { fullFiles = (t as HTMLSelectElement).value; renderAll(); return; }
   if (t.dataset.hivehost === 'full') { fullHive = host ?? ''; renderAll(); return; }
   const l = findLeaf(t.dataset.hivehost!);
   if (l) { l.v = host ? { k: 'hive', host } : { k: 'hive' }; save(); renderAll(); }
@@ -1177,9 +1216,9 @@ document.addEventListener('click', async e => {
     case 'palette': palette(); break;
     case 'theme': toggleTheme(); break;
     case 'drawer': document.body.classList.toggle('drawer'); break;
-    case 'full': full = full === t.dataset.app ? null : (t.dataset.app as 'pad' | 'hive'); renderAll(); break;
+    case 'full': full = full === t.dataset.app ? null : (t.dataset.app as 'pad' | 'hive' | 'files'); if (full === 'files' && host) fullFiles = host; renderAll(); break;
     case 'exitfull': full = null; renderAll(); break;
-    case 'pinfull': { const k = full!; full = null; splitLeaf(focus, 'row', k === 'pad' ? { k: 'pad' } : isRemote(fullHive) ? { k: 'hive', host: fullHive } : { k: 'hive' }); break; }
+    case 'pinfull': { const k = full!; full = null; if (k === 'files') { splitLeaf(focus, 'row', { k: 'files', host: fullFiles }); break; } splitLeaf(focus, 'row', k === 'pad' ? { k: 'pad' } : isRemote(fullHive) ? { k: 'hive', host: fullHive } : { k: 'hive' }); break; }
     case 'splitmenu': splitMenu(t, t.dataset.leaf!); break;
     case 'split': splitLeaf(t.dataset.leaf!, t.dataset.dir as 'row' | 'col' | 'tab', { k: 'empty' }); break;
     case 'tab': if (!target.closest('[data-act="closetab"]')) showTab(t.dataset.leaf!, +t.dataset.i!); break;
@@ -1193,7 +1232,7 @@ document.addEventListener('click', async e => {
       if (ex) { focus = ex.id; renderAll(); } else splitLeaf(focus, 'row', v);
       break;
     }
-    case 'files': splitLeaf(focus, 'row', { k: 'files', host: host || 'local' }); break;
+    case 'files': fullFiles = host || 'local'; full = 'files'; renderAll(); break;
     case 'padside': { const ex = leaves().find(l => l.v.k === 'pad'); if (ex) { focus = ex.id; renderAll(); } else splitLeaf(focus, 'row', { k: 'pad' }); break; }
     case 'fill': {
       const l = findLeaf(t.dataset.leaf!)!;
@@ -1293,7 +1332,7 @@ async function poll(force = false) {
       renderSide(); renderTop(); renderStatus(); refreshPanes();
     }
     driveTakeovers();
-  } catch { /* keep the last state; the status bar shows hosts */ }
+  } catch (e) { console.error('poll', e); /* keep the last state; the status bar shows hosts */ }
   finally { polling = false; }
 }
 

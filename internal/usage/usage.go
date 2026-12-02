@@ -45,6 +45,8 @@ type Tool struct {
 	Plan      string   `json:"plan,omitempty"`
 	Windows   []Window `json:"windows,omitempty"`   // only when something is used
 	Estimated bool     `json:"estimated,omitempty"` // the numbers could not be refreshed just now
+	// Spend is for tools with no plan windows: what was used (tokens and cost) today and in 7 days.
+	Spend []Spend `json:"spend,omitempty"`
 }
 
 var tools = []struct{ id, name, bin string }{
@@ -86,13 +88,15 @@ func Collect(ctx context.Context) []Tool {
 				x.Windows, x.Plan, x.Estimated = pruned(w), plan, !ok && len(w) > 0
 			}
 		case "codex":
-			x.SignedIn = exists(filepath.Join(home(), ".codex", "auth.json"))
-			x.Windows, x.Plan = codexUsage(filepath.Join(home(), ".codex", "sessions"), time.Now())
+			x.SignedIn = exists(filepath.Join(codexHome(), "auth.json"))
+			x.Windows, x.Plan = codexUsage(filepath.Join(codexHome(), "sessions"), time.Now())
 			x.Windows = pruned(x.Windows)
 		case "opencode":
 			x.SignedIn = exists(filepath.Join(home(), ".local", "share", "opencode", "auth.json"))
+			x.Spend = opencodeSpend(ctx, bin)
 		case "omp":
 			x.SignedIn = true // no login of its own to check
+			x.Spend = ompSpend(time.Now())
 		}
 		out = append(out, x)
 	}
@@ -109,7 +113,7 @@ func pruned(ws []Window) []Window {
 		if w.ResetsAt > 0 && w.ResetsAt <= now {
 			w.Pct = 0 // the window ended: usage starts again from zero
 		}
-		if w.Pct >= 0.5 {
+		if w.Pct > 0 {
 			any = true
 		}
 		out = append(out, w)
@@ -180,6 +184,13 @@ func firstVersion(s string) string {
 }
 
 // ---- Codex ----
+
+func codexHome() string {
+	if d := os.Getenv("CODEX_HOME"); d != "" {
+		return d
+	}
+	return filepath.Join(home(), ".codex")
+}
 
 // codexUsage reads the newest rate_limits Codex wrote to its session logs. The logs sit in
 // sessions/YYYY/MM/DD/rollout-*.jsonl; only the newest few files are looked at, and only their ends.

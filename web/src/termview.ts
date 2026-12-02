@@ -66,6 +66,7 @@ export class TermView {
   onFirstData: () => void = () => {};
   private gotData = false;
   private touched = 0; // last mouse or key use of this view
+  private resync = false; // reconnecting on purpose, right away
   private following = false; // showing another view's size instead of fitting the pane
 
   constructor(public id: string) {
@@ -157,6 +158,10 @@ export class TermView {
     if (Date.now() - this.touched < 3000) { this.resize(); return; }
     this.following = true;
     this.term.resize(cols, rows);
+    // Resizing xterm reflows what it has, which no longer matches what the program drew for this
+    // size: attach again for a fresh copy of the screen at the new size.
+    this.resync = true;
+    this.ws?.close();
   }
 
   private connect() {
@@ -167,7 +172,8 @@ export class TermView {
     const ws = new WebSocket(`${proto}//${location.host}${base}api/ws?id=${encodeURIComponent(this.id)}${size}`);
     ws.binaryType = 'arraybuffer';
     let first = true;
-    ws.onopen = () => { this.retry = 0; if (this.opened) this.resize(); };
+    // a view that follows another's size must not answer a reconnect by claiming its own
+    ws.onopen = () => { this.retry = 0; if (this.opened && !this.following) this.resize(); };
     ws.onmessage = ev => {
       if (typeof ev.data === 'string') {
         try { const m = JSON.parse(ev.data); if (m.type === 'size') this.follow(m.cols, m.rows); } catch { /* ignore */ }
@@ -180,6 +186,7 @@ export class TermView {
     ws.onclose = ev => {
       this.ws = null;
       if (this.closed) return;
+      if (this.resync) { this.resync = false; this.connect(); return; }
       if (ev.reason === 'exited' || ev.code === 1008) { this.onExit('exited'); return; }
       if (ev.code === 1006 && this.retry > 8) { this.onExit('lost'); return; }
       setTimeout(() => this.connect(), Math.min(5000, 300 * 2 ** this.retry++));
