@@ -117,10 +117,7 @@ func opencodeSpend(ctx context.Context, bin string) []Spend {
 // ---- omp: every assistant message in its session logs carries usage ----
 
 func ompDir() string {
-	if d := os.Getenv("PI_CODING_AGENT_DIR"); d != "" {
-		return filepath.Join(d, "sessions")
-	}
-	return filepath.Join(home(), ".omp", "agent", "sessions")
+	return filepath.Join(ompAgentDir(), "sessions")
 }
 
 func ompSpend(now time.Time) []Spend {

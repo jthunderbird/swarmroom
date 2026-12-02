@@ -85,13 +85,18 @@ func (s *Server) Close() { s.terms.CloseAll() }
 
 func (s *Server) pollLoop() {
 	busy := map[string]bool{}
+	// A host costs an ssh login per probe when its agent is not connected (Windows OpenSSH cannot
+	// share a connection), so such a host is probed every 10 s, and an unreachable one backs off
+	// to once a minute instead of every 2.5 s.
+	next := map[string]time.Time{}
+	fails := map[string]int{}
 	var mu sync.Mutex
 	tick := time.NewTicker(2500 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		for _, h := range s.allHosts() {
 			mu.Lock()
-			if busy[h.ID] {
+			if busy[h.ID] || time.Now().Before(next[h.ID]) {
 				mu.Unlock()
 				continue
 			}
@@ -135,6 +140,16 @@ func (s *Server) pollLoop() {
 				}
 				mu.Lock()
 				busy[h.ID] = false
+				switch {
+				case h.Local() || (snap.Reachable && s.connectedAgent(h.ID) != nil):
+					fails[h.ID], next[h.ID] = 0, time.Time{}
+				case !snap.Reachable:
+					fails[h.ID]++
+					d := 5 * time.Second << min(fails[h.ID], 4) // 10 s, 20 s, 40 s, 80 s, capped below
+					next[h.ID] = time.Now().Add(min(d, time.Minute))
+				default:
+					fails[h.ID], next[h.ID] = 0, time.Now().Add(10*time.Second)
+				}
 				mu.Unlock()
 			}(h)
 		}

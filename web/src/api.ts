@@ -10,7 +10,7 @@ export interface Session {
   conversation?: string; // a harness session's own id, once it has one
 }
 export interface UsageWindow { label: string; pct: number; resetsAt: number }
-export interface Tool { id: string; name: string; version?: string; signedIn: boolean; plan?: string; windows?: UsageWindow[]; estimated?: boolean; spend?: { label: string; tokens: number; cost: number }[] }
+export interface Tool { id: string; name: string; version?: string; signedIn: boolean; plan?: string; windows?: UsageWindow[]; estimated?: boolean; spend?: { label: string; tokens: number; cost: number }[]; ctx?: { id: string; pct: number; at: number }[] }
 export interface HostState {
   id: string; name: string; ssh?: string; local: boolean; polled: boolean; auth: string; needsLogin: boolean;
   reachable: boolean; error?: string; noClaude?: boolean; loggedIn: boolean; version?: string; latencyMs: number;

@@ -47,6 +47,8 @@ type Tool struct {
 	Estimated bool     `json:"estimated,omitempty"` // the numbers could not be refreshed just now
 	// Spend is for tools with no plan windows: what was used (tokens and cost) today and in 7 days.
 	Spend []Spend `json:"spend,omitempty"`
+	// Ctx is how full the context window is in the newest sessions (Claude Code and Codex).
+	Ctx []Ctx `json:"ctx,omitempty"`
 }
 
 var tools = []struct{ id, name, bin string }{
@@ -83,6 +85,7 @@ func Collect(ctx context.Context) []Tool {
 		switch t.id {
 		case "claude":
 			x.SignedIn = claudeSignedIn()
+			x.Ctx = claudeContexts()
 			if x.SignedIn {
 				w, plan, ok := claudeUsage(ctx)
 				x.Windows, x.Plan, x.Estimated = pruned(w), plan, !ok && len(w) > 0
@@ -91,8 +94,9 @@ func Collect(ctx context.Context) []Tool {
 			x.SignedIn = exists(filepath.Join(codexHome(), "auth.json"))
 			x.Windows, x.Plan = codexUsage(filepath.Join(codexHome(), "sessions"), time.Now())
 			x.Windows = pruned(x.Windows)
+			x.Ctx = codexContexts(filepath.Join(codexHome(), "sessions"))
 		case "opencode":
-			x.SignedIn = exists(filepath.Join(home(), ".local", "share", "opencode", "auth.json"))
+			x.SignedIn = exists(filepath.Join(opencodeDir(), "auth.json"))
 			x.Spend = opencodeSpend(ctx, bin)
 		case "omp":
 			x.SignedIn = true // no login of its own to check
@@ -141,10 +145,9 @@ func find(bin string) string {
 	if p, err := exec.LookPath(bin); err == nil {
 		return p
 	}
-	h := home()
-	for _, d := range []string{".local/bin", ".opencode/bin", ".bun/bin", "bin", ".npm-global/bin", ".claude/local", "AppData/Roaming/npm", ".cargo/bin"} {
+	for _, d := range binDirs() {
 		for _, ext := range []string{"", ".exe", ".cmd"} {
-			p := filepath.Join(h, filepath.FromSlash(d), bin+ext)
+			p := filepath.Join(d, bin+ext)
 			if st, err := os.Stat(p); err == nil && !st.IsDir() {
 				return p
 			}

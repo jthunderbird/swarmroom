@@ -102,3 +102,38 @@ func TestOmpSpend(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestContexts(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "cc"))
+	t.Setenv("CODEX_HOME", filepath.Join(home, "cx"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "xdg"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, "omp"))
+	os.MkdirAll(filepath.Join(home, "cc", "projects", "p"), 0o755)
+	reply := func(model string, in, cache, write int) string {
+		return `{"type":"assistant","message":{"model":"` + model + `","usage":{"input_tokens":` + strconv.Itoa(in) + `,"cache_read_input_tokens":` + strconv.Itoa(cache) + `,"cache_creation_input_tokens":` + strconv.Itoa(write) + `}}}` + "\n"
+	}
+	os.WriteFile(filepath.Join(home, "cc", "projects", "p", "aaaa.jsonl"), []byte(`{"type":"user"}`+"\n"+reply("claude-x", 2, 50000, 10000)+reply("claude-x", 2, 90000, 10000)), 0o644)
+	os.WriteFile(filepath.Join(home, "cc", "projects", "p", "bbbb.jsonl"), []byte(reply("claude-x", 2, 450000, 0)), 0o644)
+	got := claudeContexts()
+	pct := map[string]float64{}
+	for _, c := range got {
+		pct[c.ID] = c.Pct
+	}
+	if len(got) != 2 || pct["aaaa"] != 50.005 && int(pct["aaaa"]) != 50 || int(pct["bbbb"]) != 45 {
+		t.Fatalf("claude contexts %+v", got) // 100,002 of 200,000; 450,002 of 1,000,000
+	}
+	day := filepath.Join(home, "cx", "sessions", "2026", "12", "02")
+	os.MkdirAll(day, 0o755)
+	id := "01a234e7-4916-7660-8fa3-10c404239adf"
+	os.WriteFile(filepath.Join(day, "rollout-2026-12-02T03-58-22-"+id+".jsonl"), []byte(`{"payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":95000},"model_context_window":475000}}}`+"\n"), 0o644)
+	cx := codexContexts(filepath.Join(home, "cx", "sessions"))
+	if len(cx) != 1 || cx[0].ID != id || int(cx[0].Pct) != 20 {
+		t.Fatalf("codex contexts %+v", cx)
+	}
+	if codexHome() != filepath.Join(home, "cx") || opencodeDir() != filepath.Join(home, "xdg", "opencode") || ompDir() != filepath.Join(home, "omp", "sessions") || claudeDir() != filepath.Join(home, "cc") {
+		t.Fatal("environment overrides ignored")
+	}
+}
