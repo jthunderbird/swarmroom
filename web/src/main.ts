@@ -4,6 +4,7 @@ import './app.css';
 import { ic } from './icons';
 import { logo } from './logos';
 import { FileBrowser } from './files';
+import { BrowserView } from './browser';
 import { api, type HostState, type Session, type State, type TermInfo } from './api';
 import { TermView, setAppKeys } from './termview';
 
@@ -14,6 +15,7 @@ type View =
   | { k: 'pad' }
   | { k: 'hive'; host?: string; id?: string }
   | { k: 'files'; host: string; path?: string }
+  | { k: 'browser'; id: string; url?: string; title?: string }
   | { k: 'empty'; from?: { host: string; id: string } };
 // A pane (leaf) holds one or more tabs; v is the tab shown. Each tab keeps its own body (terminal,
 // page) while another tab is shown, so switching tabs is instant and nothing reloads.
@@ -379,7 +381,7 @@ function renderSide() {
 }
 
 // ================= pane bodies (persistent) =================
-interface Body { key: string; el: HTMLElement; tv?: TermView; dispose(): void }
+interface Body { key: string; el: HTMLElement; tv?: TermView; bw?: BrowserView; dispose(): void; gone?(): void }
 const bodies = new Map<string, Body>();
 const frames: Record<string, HTMLIFrameElement> = {};
 
@@ -405,6 +407,7 @@ function bodyKey(v: View): string {
     case 'term': return `t|${v.id}|${termOf(v.id) ? 'ok' : S ? 'gone' : 'loading'}`;
     case 'pad': return 'pad';
     case 'files': return `f|${v.host}`;
+    case 'browser': return `w|${v.id}`;
     case 'hive': return `h|${v.host ?? ''}|${v.id ?? ''}`;
     case 'empty': return `e|${v.from?.host ?? ''}|${v.from?.id ?? ''}|${allSessions().map(s => s.id + s.ui).join(',')}`;
   }
@@ -419,7 +422,8 @@ function iframe(src: string) {
   f.setAttribute('allow', 'clipboard-read; clipboard-write');
   return f;
 }
-const padSrc = () => 'promptpad/?host=1&theme=' + theme;
+// send=1: promptpad offers "Copy to session" (swarmroom types the block into a session)
+const padSrc = () => 'promptpad/?host=1&send=1&theme=' + theme;
 // Hivewire runs on every host: this computer's in swarmroom, a remote host's in its agent.
 const isRemote = (host?: string) => !!host && !!hostOf(host) && !hostOf(host)!.local;
 function hiveSrc(host?: string, sessionId?: string) {
@@ -513,7 +517,7 @@ function makeBody(l: Leaf, key: string): Body {
   el.className = 'pbody';
   const tid = l.tid;
   el.dataset.tab = tid;
-  const b: Body = { key, el, dispose() { b.tv?.dispose(); el.remove(); } };
+  const b: Body = { key, el, dispose() { b.tv?.dispose(); b.bw?.dispose(); el.remove(); } };
   const v = l.v;
   if (v.k === 'session') {
     const s = findSession(v.host, v.id);
@@ -592,6 +596,12 @@ function makeBody(l: Leaf, key: string): Body {
   } else if (v.k === 'files') {
     const fv = v;
     new FileBrowser(el, { host: fv.host, hostName: hostOf(fv.host)?.name ?? fv.host, path: fv.path, onPath: p => { if (fv.path !== p) { fv.path = p; save(); } }, toast });
+  } else if (v.k === 'browser') {
+    const bv = v;
+    b.bw = new BrowserView(bv.id, bv.url);
+    b.bw.onState = st => { bv.url = st.url; bv.title = st.title; save(); refreshPanes(); };
+    b.gone = () => b.bw?.close();
+    el.append(b.bw.el);
   } else if (v.k === 'pad') {
     el.append(iframe(padSrc()));
   } else if (v.k === 'hive') {
@@ -613,6 +623,7 @@ function emptyHTML(l: Leaf) {
       : `<button data-act="fill" data-k="hive" data-leaf="${l.id}"><span style="color:var(--hive)">${ic('hive')}</span><b>Hivewire</b><small>All live subagents</small></button>`}
       <button data-act="fill" data-k="pad" data-leaf="${l.id}"><span style="color:var(--pad)">${ic('pad')}</span><b>Promptpad</b><small>Your unsent prompts</small></button>
       <button data-act="fill" data-k="files" data-host="${esc(from?.host ?? 'local')}" data-leaf="${l.id}">${ic('folder')}<b>Files</b><small>${esc(hostOf(from?.host ?? 'local')?.name ?? 'This computer')}</small></button>
+      <button data-act="fill" data-k="browser" data-leaf="${l.id}">${ic('globe')}<b>Browser</b><small>Web pages and local dev servers</small></button>
       <button data-act="fill" data-k="term" data-leaf="${l.id}">${ic('term')}<b>Terminal</b><small>${from ? `On ${esc(hostOf(from.host)?.name)} in ${esc(base(from.cwd))}` : 'On this computer'}</small></button>
       <button data-act="newsession">${ic('plus')}<b>New session</b><small>Any host</small></button>
     </div></div></div>`;
@@ -628,9 +639,9 @@ function bodyFor(l: Leaf): Body {
 }
 function gcBodies() {
   const live = new Set(allLeaves().flatMap(l => l.tabs.map(t => t.id)));
-  for (const [id, b] of bodies) if (!live.has(id)) { b.dispose(); bodies.delete(id); }
+  for (const [id, b] of bodies) if (!live.has(id)) { b.gone?.(); b.dispose(); bodies.delete(id); }
 }
-function focusBody(id: string) { requestAnimationFrame(() => bodies.get(findLeaf(id)?.tid ?? id)?.tv?.focus()); }
+function focusBody(id: string) { requestAnimationFrame(() => { const b = bodies.get(findLeaf(id)?.tid ?? id); b?.tv?.focus(); b?.bw?.focus(); }); }
 /** Close a pane tab by its id, in whichever workspace it is (a terminal there exited). */
 function closeTabById(l: Leaf, tid: string) {
   const i = l.tabs.findIndex(t => t.id === tid);
@@ -657,6 +668,7 @@ function viewTitle(v: View, l?: Leaf) {
   if (v.k === 'term') { const t = termOf(v.id); return `${ic('term', 'k-term')}<b>${esc(t ? hostOf(t.host)?.name ?? t.host : 'terminal')}</b><span class="sub">${esc(t?.cwd || '')}</span>`; }
   if (v.k === 'pad') return `${ic('pad', 'k-pad')}<b>Promptpad</b>`;
   if (v.k === 'files') return `${ic('folder', 'k-files')}<b>Files</b><span class="badge host">${esc(hostOf(v.host)?.name ?? v.host)}</span>`;
+  if (v.k === 'browser') return `${ic('globe', 'k-browser')}<b>${esc(browserName(v))}</b>${v.url ? `<span class="sub">${esc(v.url)}</span>` : ''}`;
   if (v.k === 'hive') {
     const s = v.host && v.id ? findSession(v.host, v.id) : null;
     if (s) return `${ic('hive', 'k-hive')}<b>Hivewire</b><span class="sub">· ${esc(s.name)}</span>${isRemote(s.host) ? `<span class="badge host">${esc(hostOf(s.host)?.name ?? '')}</span>` : ''}`;
@@ -664,12 +676,20 @@ function viewTitle(v: View, l?: Leaf) {
   }
   return `${ic('layout')}<b>New pane</b>`;
 }
+/** A browser pane's name: its page title, else its address's host, else "Browser". */
+function browserName(v: Extract<View, { k: 'browser' }>) {
+  if (v.title) return v.title.length > 40 ? v.title.slice(0, 39) + '…' : v.title;
+  try { if (v.url) return new URL(v.url).host || 'Browser'; } catch { /* not a URL */ }
+  return 'Browser';
+}
+const newBrowser = (): View => ({ k: 'browser', id: nid() });
 /** Short tab label: icon and name, no badges. */
 function tabLabel(v: View) {
   if (v.k === 'session') { const s = findSession(v.host, v.id); return `${s ? `<span class="sdot ${s.ui}"></span>` : ic('session', 'k-session')}<b>${esc(s?.name ?? v.id)}</b>`; }
   if (v.k === 'term') { const t = termOf(v.id); return `${ic('term', 'k-term')}<b>${esc(t ? hostOf(t.host)?.name ?? t.host : 'terminal')}</b>`; }
   if (v.k === 'pad') return `${ic('pad', 'k-pad')}<b>Promptpad</b>`;
   if (v.k === 'files') return `${ic('folder', 'k-files')}<b>Files</b><small>${esc(hostOf(v.host)?.name ?? v.host)}</small>`;
+  if (v.k === 'browser') return `${ic('globe', 'k-browser')}<b>${esc(browserName(v))}</b>`;
   if (v.k === 'hive') return `${ic('hive', 'k-hive')}<b>Hivewire</b>`;
   return `${ic('layout')}<b>New tab</b>`;
 }
@@ -867,6 +887,7 @@ function splitMenu(btn: Element, lid: string) {
     <button class="mi" data-pact="pad"><span style="color:var(--pad)">${ic('pad')}</span>Promptpad</button>
     <button class="mi" data-pact="files">${ic('folder')}Files on ${esc(hostOf(host)?.name ?? host)}</button>
     <button class="mi" data-pact="term">${ic('term')}New terminal on ${esc(hostOf(host)?.name ?? host)}</button>
+    <button class="mi" data-pact="browser">${ic('globe')}Browser</button>
     <button class="mi" data-pact="hive">${ic('hive')}Hivewire · all sessions</button>
     ${allSessions().length ? '<div class="mlabel">Sessions</div>' : ''}
     ${allSessions().slice(0, 12).map(s => `<button class="mi" data-pact="sess" data-host="${esc(s.host)}" data-id="${esc(s.id)}"><span class="sdot ${s.ui}"></span>${esc(s.name)}<small>${esc(hostOf(s.host)?.name ?? '')}</small></button>`).join('')}
@@ -886,6 +907,7 @@ function splitMenu(btn: Element, lid: string) {
     if (a === 'hive') return splitLeaf(lid, splitDir, { k: 'hive' });
     if (a === 'pad') return splitLeaf(lid, splitDir, { k: 'pad' });
     if (a === 'files') return splitLeaf(lid, splitDir, { k: 'files', host });
+    if (a === 'browser') { splitLeaf(lid, splitDir, newBrowser()); return focusBody(focus); }
     if (a === 'sess') return splitLeaf(lid, splitDir, { k: 'session', host: b.dataset.host!, id: b.dataset.id! });
     if (a === 'term') {
       const t = await openShell(host, sess?.cwd);
@@ -1138,6 +1160,7 @@ function palette() {
     ...allSessions().map(s => ({ icon: `<span class="sdot ${s.ui}"></span>`, t: s.name, sub: `${hostOf(s.host)?.name} · ${LABEL[s.ui]}`, run: () => showIn({ k: 'session', host: s.host, id: s.id }) })),
     { icon: ic('plus'), t: 'New session…', sub: '', run: () => newSession() },
     { icon: ic('term'), t: 'New terminal', sub: 'this computer', run: async () => { const t = await openShell('local'); if (t) splitLeaf(focus, 'col', { k: 'term', id: t.id }); } },
+    { icon: ic('globe'), t: 'New browser pane', sub: '', run: () => { splitLeaf(focus, 'row', newBrowser()); focusBody(focus); } },
     { icon: ic('right'), t: 'Split right', sub: 'Ctrl \\', run: () => splitLeaf(focus, 'row', { k: 'empty' }) },
     { icon: ic('down'), t: 'Split down', sub: 'Ctrl ⇧ \\', run: () => splitLeaf(focus, 'col', { k: 'empty' }) },
     { icon: `<span style="color:var(--pad)">${ic('pad')}</span>`, t: 'Open Promptpad', sub: 'Alt P', run: () => { full = 'pad'; renderAll(); } },
@@ -1244,6 +1267,7 @@ document.addEventListener('click', async e => {
         l.v = { k: 'term', id: tt.id };
       } else if (k === 'pad') l.v = { k: 'pad' };
       else if (k === 'files') l.v = { k: 'files', host: host || 'local' };
+      else if (k === 'browser') l.v = newBrowser();
       else l.v = host && id ? { k: 'hive', host, id } : { k: 'hive' };
       focus = l.id; renderAll(); focusBody(l.id); break;
     }

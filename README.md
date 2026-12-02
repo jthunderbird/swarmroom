@@ -26,7 +26,7 @@ The sidebar lists sessions by host, most recently active first, under the names 
 
 ### Panes
 
-Split any pane right (Ctrl+\) or down (Ctrl+Shift+\), or add a tab to it, and fill each with a session, a terminal in the session's folder, promptpad, hivewire or a file browser. Each session has its own workspace that comes back as you left it.
+Split any pane right (Ctrl+\) or down (Ctrl+Shift+\), or add a tab to it, and fill each with a session, a terminal in the session's folder, promptpad, hivewire, a file browser or a web browser. Each session has its own workspace that comes back as you left it.
 
 | Shortcut | Does |
 | --- | --- |
@@ -48,6 +48,10 @@ Add a host from your `~/.ssh/config` (or `user@host`) and its sessions, terminal
 
 The Files button opens a file browser for this computer or any host (pick it at the top). Drag files or folders in from your file manager to upload, download with a click (folders come as a zip), rename, delete, make folders, and drag between two Files panes to copy from one host to another. It works the same on Windows, Linux and macOS, locally and over SSH.
 
+### Browser panes
+
+A Browser pane shows web pages inside swarmroom. The browser runs on the computer swarmroom runs on, so `localhost:3000` is that computer's dev server even when you are looking from a phone or another PC. It uses the Chrome, Edge or Chromium installed there; if there is none, the pane offers to download Chromium (Google's Chrome for Testing build, about 100 MB, kept in swarmroom's cache folder). Links that open a new tab open in the same pane. Ctrl+C copies the page's selection to your clipboard and Ctrl+V pastes into the page.
+
 ### Tools and plan usage
 
 ![Claude Code and Codex with a context percentage and 5 hour and 7 day plan usage bars, OpenCode, omp with tokens and cost](docs/img/tools.png)
@@ -58,6 +62,7 @@ The bottom left lists the coding tools installed on the host you are looking at.
 
 - **Copy and paste in terminals:** selecting text copies it (Claude Code's own selection too), right-click on a selection copies, Ctrl+V pastes.
 - **Promptpad** (your unsent prompts) and **Hivewire** (every subagent, live; a remote host's too) are built in and follow the light or dark theme.
+- **Copy to session:** in promptpad, the button under a block's copy button sends the block to any running session (on any host) as pasted text with a newline at the end. It is never submitted: you press Enter.
 - **New sessions:** pick a host, folder, agent, model, permission mode and first prompt. Remote Control is on by default (Settings).
 - **Small screens:** below 768 px the sidebar becomes a drawer.
 
@@ -106,6 +111,7 @@ swarmroom stores nothing about the sessions themselves: the tools own them, and 
 | `ssh/id_ed25519` | swarmroom's own SSH key, created when you first choose to install it on a host |
 | `ui.json` | Each session's workspace: its splits and panes |
 | `promptpad/files/`, `promptpad/kv.json` | promptpad's workspace files, settings, GitHub sign-in and sync state |
+| `browser/` | The browser pane's profile (cookies and logins of the sites you open there) |
 
 Each host's agent keeps its socket, log and a list of what it holds in `~/.swarmroom/` (`%LOCALAPPDATA%\swarmroom` on Windows).
 

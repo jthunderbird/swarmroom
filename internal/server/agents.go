@@ -490,9 +490,21 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 	// Like tmux, the viewer typing sets it: input from a viewer whose size another viewer changed
 	// resizes it back (the agent ignores a resize to the size it already has).
 	var sizedAt time.Time
+	// told: the size this viewer last knew the terminal had (reported to it, or set by it), so a
+	// change by another viewer is always reported, even one back to a size reported before.
+	var toldMu sync.Mutex
+	toldC, toldR := 0, 0
+	tell := func(c, r int) (changed bool) {
+		toldMu.Lock()
+		defer toldMu.Unlock()
+		changed = c != toldC || r != toldR
+		toldC, toldR = c, r
+		return
+	}
 	claim := func() {
 		if cols > 0 && rows > 0 && time.Since(sizedAt) > time.Second {
 			sizedAt = time.Now()
+			tell(cols, rows)
 			go func(cols, rows int) { _ = c.Resize(aid, cols, rows) }(cols, rows)
 		}
 	}
@@ -519,6 +531,7 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 				switch m.Type {
 				case "resize":
 					cols, rows, sizedAt = m.Cols, m.Rows, time.Now()
+					tell(m.Cols, m.Rows)
 					_ = c.Resize(aid, m.Cols, m.Rows)
 				case "input":
 					if !reportOnly([]byte(m.Data)) {
@@ -538,7 +551,6 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 	go func() {
 		t := time.NewTicker(1500 * time.Millisecond)
 		defer t.Stop()
-		lastC, lastR := 0, 0
 		for {
 			select {
 			case <-ctx.Done():
@@ -550,8 +562,7 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 				continue
 			}
 			for _, i := range list {
-				if i.ID == aid && i.Alive && (i.Cols != lastC || i.Rows != lastR) {
-					lastC, lastR = i.Cols, i.Rows
+				if i.ID == aid && i.Alive && tell(i.Cols, i.Rows) {
 					msg, _ := json.Marshal(map[string]any{"type": "size", "cols": i.Cols, "rows": i.Rows})
 					_ = ws.Write(ctx, websocket.MessageText, msg)
 				}

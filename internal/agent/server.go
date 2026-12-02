@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jthunderbird/swarmroom/internal/fsx"
+	"github.com/jthunderbird/swarmroom/internal/hosts"
 	"github.com/jthunderbird/swarmroom/internal/usage"
 	"io"
 	"log"
@@ -440,6 +441,7 @@ func run(r Req) RunResult {
 	defer cancel()
 	c := exec.CommandContext(ctx, r.Cmd[0], r.Cmd[1:]...)
 	c.Dir = r.Dir
+	hosts.Background(c) // no terminal: a probe's own opencode must not look like a session
 	c.Env = append(cleanEnv(os.Environ()), r.Env...)
 	var out, errb strings.Builder
 	c.Stdout, c.Stderr = &out, &errb

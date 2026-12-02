@@ -20,6 +20,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/jthunderbird/swarmroom/internal/browse"
 	"github.com/jthunderbird/swarmroom/internal/claude"
 	"github.com/jthunderbird/swarmroom/internal/config"
 	"github.com/jthunderbird/swarmroom/internal/harness"
@@ -37,12 +38,13 @@ var Version = "dev"
 
 // Server ties everything together.
 type Server struct {
-	cfg   *config.Store
-	terms *term.Manager
-	hive  *hive.Hive
-	pad   *pad.Pad
-	ag    agentConns
-	hp    hiveProxies
+	cfg    *config.Store
+	browse *browse.Manager
+	terms  *term.Manager
+	hive   *hive.Hive
+	pad    *pad.Pad
+	ag     agentConns
+	hp     hiveProxies
 
 	mu        sync.Mutex
 	snaps     map[string]claude.Snapshot
@@ -73,13 +75,14 @@ func (s *Server) allHosts() []hosts.Host {
 // New builds a server and starts polling hosts.
 func New(cfg *config.Store, h *hive.Hive, p *pad.Pad) *Server {
 	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, tools: map[string][]usage.Tool{}, harn: map[string]harness.Result{}, ocAt: map[string]time.Time{}, takeovers: map[string]bool{}, passwords: map[string]string{}, kick: make(chan struct{}, 1)}
+	s.browse = browse.New(config.CacheDir(), filepath.Join(config.Dir(), "browser"))
 	go s.pollLoop()
 	go s.toolsLoop()
 	return s
 }
 
 // Close stops terminals.
-func (s *Server) Close() { s.terms.CloseAll() }
+func (s *Server) Close() { s.terms.CloseAll(); s.browse.Close() }
 
 // ---- polling ----
 
@@ -220,6 +223,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/terms", s.newTerm)
 	mux.HandleFunc("DELETE /api/terms", s.killTerm)
 	mux.HandleFunc("GET /api/ws", s.ws)
+	mux.HandleFunc("GET /api/browser/ws", s.browse.Serve)
+	mux.HandleFunc("GET /promptpad/api/targets", s.sendTargets)
+	mux.HandleFunc("POST /promptpad/api/send", s.sendText)
+	mux.HandleFunc("DELETE /api/browser", s.browse.CloseTab)
+	mux.HandleFunc("POST /api/browser/install", s.browse.InstallHandler)
 	mux.HandleFunc("GET /api/hosts/ssh-config", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, append([]string{}, hosts.SSHConfigHosts()...))
 	})
@@ -292,6 +300,22 @@ type hostState struct {
 	Agent bool `json:"agent"`
 }
 
+// withHeld fills in which sessions run in a terminal of swarmroom's agent (m: pid -> terminal).
+func withHeld(in []claude.Session, m map[int]string) []claude.Session {
+	ss := append([]claude.Session{}, in...) // not nil: it must be [] in the JSON, not null
+	for i := range ss {
+		ss[i].Held = m[ss[i].PID]
+		if ss[i].Held == "" && ss[i].Harness != "" && m[ss[i].PPID] != "" {
+			// the agent started a wrapper (a node launcher) that runs the harness: name
+			// the session after the agent's process, as the start and takeover replies did
+			ss[i].Held = m[ss[i].PPID]
+			ss[i].ID = harness.ID(ss[i].Harness, ss[i].PPID)
+			ss[i].SessionID = ss[i].ID
+		}
+	}
+	return ss
+}
+
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	aterms, held := s.agentTerms()
 	s.mu.Lock()
@@ -302,18 +326,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 			snap.Sessions = []claude.Session{}
 		}
 		if m := held[h.ID]; len(m) > 0 {
-			ss := append([]claude.Session{}, snap.Sessions...) // not nil: it must be [] in the JSON, not null
-			for i := range ss {
-				ss[i].Held = m[ss[i].PID]
-				if ss[i].Held == "" && ss[i].Harness != "" && m[ss[i].PPID] != "" {
-					// the agent started a wrapper (a node launcher) that runs the harness: name
-					// the session after the agent's process, as the start and takeover replies did
-					ss[i].Held = m[ss[i].PPID]
-					ss[i].ID = harness.ID(ss[i].Harness, ss[i].PPID)
-					ss[i].SessionID = ss[i].ID
-				}
-			}
-			snap.Sessions = ss
+			snap.Sessions = withHeld(snap.Sessions, m)
 		}
 		auth := h.Auth()
 		h.Password = "" // never sent to the browser

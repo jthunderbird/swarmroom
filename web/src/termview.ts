@@ -19,7 +19,7 @@ const lightTheme = {
 
 /** Copy text, falling back to execCommand where the clipboard API is unavailable (plain http).
  *  Tells the page (a "swarmroom:copied" event) so it can say so. */
-function copyText(t: string) {
+export function copyText(t: string) {
   if (!t) return;
   const done = () => window.dispatchEvent(new CustomEvent('swarmroom:copied', { detail: t.length }));
   if (navigator.clipboard && window.isSecureContext) { void navigator.clipboard.writeText(t).then(done, () => { if (fallbackCopy(t)) done(); }); return; }
@@ -68,6 +68,8 @@ export class TermView {
   private touched = 0; // last mouse or key use of this view
   private resync = false; // reconnecting on purpose, right away
   private following = false; // showing another view's size instead of fitting the pane
+  private shown = false; // has a usable size (not a hidden tab or page)
+  private remote = { cols: 0, rows: 0 }; // the terminal's size as swarmroom last reported it
 
   constructor(public id: string) {
     this.el = document.createElement('div');
@@ -109,12 +111,15 @@ export class TermView {
     });
     // A selection made in the terminal itself (Shift+drag over such a program, or any drag
     // otherwise) is copied as soon as it is made, like Claude Code does.
-    this.el.addEventListener('mousedown', () => { this.touched = Date.now(); }, true);
+    // A click in the pane is someone starting to use it: fit it to the pane again (and take the
+    // size back from another view, as typing does).
+    this.el.addEventListener('mousedown', () => { this.touched = Date.now(); this.claimFit(); }, true);
     this.el.addEventListener('mouseup', () => {
       this.touched = Date.now();
       setTimeout(() => { if (this.term.hasSelection()) copyText(this.term.getSelection()); });
     }, true);
-    this.el.addEventListener('keydown', () => { this.touched = Date.now(); if (this.following) { this.following = false; this.resize(); } }, true);
+    this.el.addEventListener('keydown', () => { this.touched = Date.now(); this.claimFit(); }, true);
+    this.el.addEventListener('focusin', () => this.claimFit());
     // Right-click over a selection copies it instead of opening the browser's menu (which
     // would clear the selection).
     this.el.addEventListener('contextmenu', e => {
@@ -126,7 +131,15 @@ export class TermView {
     this.term.onBinary(d => this.send(Uint8Array.from(d, c => c.charCodeAt(0))));
     // xterm must be opened on an element that is in the page and has a size; opened while
     // detached or hidden it never draws. So wait for that (the observer fires when it happens).
-    this.ro = new ResizeObserver(() => { if (!this.opened) this.tryOpen(); else if (!this.following || Date.now() - this.touched < 10000) { this.following = false; this.resize(); } });
+    // Coming back into view (another tab, page or pane was shown) counts as use: someone is
+    // looking at it now, so it fits its pane instead of keeping a size set while it was hidden.
+    this.ro = new ResizeObserver(() => {
+      const shown = this.el.clientWidth >= 20 && this.el.clientHeight >= 20;
+      if (shown && !this.shown) this.touched = Date.now();
+      this.shown = shown;
+      if (!this.opened) this.tryOpen();
+      else if (!this.following || Date.now() - this.touched < 10000) { this.following = false; this.resize(); }
+    });
     this.ro.observe(this.el);
     this.connect();
     requestAnimationFrame(() => this.tryOpen());
@@ -148,7 +161,22 @@ export class TermView {
   private resize(claim = true) {
     if (!this.el.isConnected || this.el.clientWidth < 20 || this.el.clientHeight < 20) return;
     try { this.fit.fit(); } catch { return; }
-    if (claim && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'resize', cols: this.term.cols, rows: this.term.rows }));
+    if (claim && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'resize', cols: this.term.cols, rows: this.term.rows }));
+      this.remote = { cols: this.term.cols, rows: this.term.rows };
+    }
+  }
+
+  /** Fit the pane now unless it already fits (a click or key in it, or the keyboard arriving). */
+  private claimFit() {
+    if (!this.opened) return;
+    const want = this.fit.proposeDimensions();
+    // nothing to do only when this view fits its pane and the terminal has that size too
+    const fits = want && want.cols === this.term.cols && want.rows === this.term.rows;
+    const same = !this.remote.cols || (this.remote.cols === this.term.cols && this.remote.rows === this.term.rows);
+    if (!this.following && fits && same) return;
+    this.following = false;
+    this.resize();
   }
 
   /** Another view changed the terminal's size: show that grid, clipped, rather than a mismatched one. */
@@ -176,7 +204,7 @@ export class TermView {
     ws.onopen = () => { this.retry = 0; if (this.opened && !this.following) this.resize(); };
     ws.onmessage = ev => {
       if (typeof ev.data === 'string') {
-        try { const m = JSON.parse(ev.data); if (m.type === 'size') this.follow(m.cols, m.rows); } catch { /* ignore */ }
+        try { const m = JSON.parse(ev.data); if (m.type === 'size') { this.remote = { cols: m.cols, rows: m.rows }; this.follow(m.cols, m.rows); } } catch { /* ignore */ }
         return;
       }
       if (first) { this.term.reset(); first = false; }
