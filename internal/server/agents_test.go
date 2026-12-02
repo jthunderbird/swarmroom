@@ -58,6 +58,24 @@ func TestShouldUpgrade(t *testing.T) {
 	}
 }
 
+func TestStuckUpgrade(t *testing.T) {
+	for _, c := range []struct {
+		hi   agent.Hello
+		want bool
+	}{
+		{agent.Hello{OS: "linux", Release: "v0.0.13"}, true},
+		{agent.Hello{OS: "darwin", Release: "v0.0.14"}, true},
+		{agent.Hello{OS: "linux", Release: "v0.0.14-2-gabc"}, true},
+		{agent.Hello{OS: "windows", Release: "v0.0.14"}, false},
+		{agent.Hello{OS: "linux", Release: "v0.0.12"}, false},
+		{agent.Hello{OS: "linux", Release: "v0.0.15"}, false},
+	} {
+		if got := stuckUpgrade(c.hi); got != c.want {
+			t.Errorf("stuckUpgrade(%+v) = %v, want %v", c.hi, got, c.want)
+		}
+	}
+}
+
 func TestReportOnly(t *testing.T) {
 	for in, want := range map[string]bool{"a": false, "\r": false, "\x1b[A": false, "\x1b[<0;10;5M": true, "\x1b[<35;10;5m": true, "\x1b[I": true, "\x1b[O": true, "\x1b[M abc": true, "\x1b[200~x": false} {
 		if got := reportOnly([]byte(in)); got != want {
