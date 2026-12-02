@@ -1,5 +1,3 @@
-//go:build unix
-
 // Package agent holds terminals for swarmroom, dtach/tmux style, so harness sessions outlive
 // swarmroom restarts, browser reloads and network drops.
 //
@@ -25,14 +23,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	pty "github.com/aymanbagabas/go-pty"
@@ -44,19 +40,28 @@ import (
 
 const scrollbackLines = 2000
 
-// StateDir holds the socket, log and terminal list: ~/.swarmroom, or $SWARMROOM_AGENT_DIR.
+// StateDir holds the socket, log and terminal list: ~/.swarmroom (%LOCALAPPDATA%\swarmroom on
+// Windows), or $SWARMROOM_AGENT_DIR.
 func StateDir() string {
 	if d := os.Getenv("SWARMROOM_AGENT_DIR"); d != "" {
 		return d
 	}
-	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".swarmroom")
+	return defaultStateDir()
 }
 
 // SockPath is the agent's unix socket.
 func SockPath() string { return filepath.Join(StateDir(), "agent.sock") }
 
 func termsFile() string { return filepath.Join(StateDir(), "terms.json") }
+
+// ptyIO is a terminal the agent holds: a new pty, or one adopted across an upgrade.
+type ptyIO interface {
+	Read([]byte) (int, error)
+	Write([]byte) (int, error)
+	Close() error
+	Resize(cols, rows int) error
+	Fd() uintptr
+}
 
 type viewer struct {
 	ch     chan []byte
@@ -150,13 +155,7 @@ func RunDaemon() error {
 func (a *agent) serve(ln net.Listener) error {
 	a.ln = ln
 	log.Printf("agent %s pid %d listening on %s", SelfVersion(), os.Getpid(), SockPath())
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
-	signal.Ignore(syscall.SIGHUP)
-	go func() {
-		<-sig
-		a.shutdown()
-	}()
+	onSignals(a.shutdown)
 	go a.collect()
 	for {
 		c, err := ln.Accept()
@@ -177,7 +176,7 @@ func (a *agent) shutdown() {
 	}
 	a.mu.Unlock()
 	for _, t := range ts {
-		t.signal(syscall.SIGTERM)
+		t.terminate(false)
 	}
 	deadline := time.Now().Add(8 * time.Second)
 	for _, t := range ts {
@@ -185,7 +184,7 @@ func (a *agent) shutdown() {
 			time.Sleep(50 * time.Millisecond)
 		}
 		if t.alive() {
-			t.signal(syscall.SIGKILL)
+			t.terminate(true)
 		}
 	}
 	_ = os.Remove(SockPath())
@@ -200,12 +199,11 @@ func (t *term) alive() bool {
 	return t.Alive
 }
 
-// signal sends sig to the program's process group (the program leads its own session).
-func (t *term) signal(sig syscall.Signal) {
+// terminate ends the program and everything it started (SIGTERM to its process group, or
+// SIGKILL with force; on Windows the process tree is always ended).
+func (t *term) terminate(force bool) {
 	if t.PID > 0 {
-		if syscall.Kill(-t.PID, sig) != nil {
-			_ = syscall.Kill(t.PID, sig)
-		}
+		killTree(t.PID, force)
 	}
 }
 
@@ -221,12 +219,15 @@ func SpawnDaemon() error {
 		return err
 	}
 	defer lf.Close()
-	c := exec.Command(self, "agent", "daemon")
+	bin, err := daemonBinary(self)
+	if err != nil {
+		return err
+	}
+	c := exec.Command(bin, "agent", "daemon")
 	c.Stdout, c.Stderr, c.Stdin = lf, lf, nil
-	c.Dir = "/"
-	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	c.Dir = daemonDir()
 	c.Env = cleanEnv(os.Environ())
-	if err := c.Start(); err != nil {
+	if err := startDetached(c); err != nil {
 		return err
 	}
 	go func() { _ = c.Wait() }()
@@ -322,7 +323,7 @@ func (a *agent) serveStream(st net.Conn) {
 	}
 	switch r.Op {
 	case "hello":
-		reply(st, Hello{Version: SelfVersion(), PID: os.Getpid(), OS: runtime.GOOS, Arch: runtime.GOARCH, Upgrade: true})
+		reply(st, Hello{Version: SelfVersion(), PID: os.Getpid(), OS: runtime.GOOS, Arch: runtime.GOARCH, Upgrade: a.canUpgrade(), Release: Release})
 	case "ls":
 		reply(st, a.list())
 	case "start":
@@ -413,13 +414,9 @@ func (a *agent) get(id string) *term {
 }
 
 func (a *agent) kill(id string, force bool) {
-	sig := syscall.SIGTERM
-	if force {
-		sig = syscall.SIGKILL
-	}
 	if t := a.get(id); t != nil {
 		if t.alive() {
-			t.signal(sig)
+			t.terminate(force)
 		} else {
 			a.mu.Lock()
 			delete(a.terms, id) // killing an ended terminal forgets it
@@ -431,8 +428,8 @@ func (a *agent) kill(id string, force bool) {
 	defer a.mu.Unlock()
 	for i, o := range a.orphans {
 		if o.ID == id {
-			if o.PID > 0 && syscall.Kill(-o.PID, sig) != nil {
-				_ = syscall.Kill(o.PID, sig)
+			if o.PID > 0 {
+				killTree(o.PID, force)
 			}
 			a.orphans = append(a.orphans[:i], a.orphans[i+1:]...)
 			break
@@ -799,7 +796,7 @@ func (a *agent) loadOrphans() {
 	var l []savedEntry
 	_ = json.Unmarshal(b, &l)
 	for _, e := range l {
-		if e.PID <= 0 || syscall.Kill(e.PID, 0) != nil || !sameProgram(e.PID, e.Cmd) {
+		if e.PID <= 0 || !processAlive(e.PID) || !sameProgram(e.PID, e.Cmd) {
 			continue
 		}
 		a.orphans = append(a.orphans, Info{ID: e.ID, Cmd: e.Cmd, PID: e.PID, Alive: false, Orphan: true,
@@ -809,16 +806,6 @@ func (a *agent) loadOrphans() {
 		log.Printf("found %d programs orphaned by a previous agent", len(a.orphans))
 	}
 	a.saveLocked()
-}
-
-// sameProgram checks that pid still runs cmd (pids are reused).
-func sameProgram(pid int, cmd []string) bool {
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil {
-		return runtime.GOOS != "linux" // no /proc (macOS): trust the pid
-	}
-	args := strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
-	return len(args) > 0 && len(cmd) > 0 && filepath.Base(args[0]) == filepath.Base(cmd[0])
 }
 
 // ---- HTTP (hivewire) ----

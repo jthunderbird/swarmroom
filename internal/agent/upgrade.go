@@ -20,14 +20,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type ptyIO interface {
-	Read([]byte) (int, error)
-	Write([]byte) (int, error)
-	Close() error
-	Resize(cols, rows int) error
-	Fd() uintptr
-}
-
 // filePty is an adopted pty master.
 type filePty struct {
 	*os.File

@@ -37,6 +37,9 @@ type Hello struct {
 	OS      string `json:"os"`
 	Arch    string `json:"arch"`
 	Upgrade bool   `json:"upgrade"` // can upgrade in place
+	// Release is the swarmroom release the agent was built from (v0.0.N). Version (a hash of the
+	// binary) differs between the full swarmroom binary and the bundled agent of one release.
+	Release string `json:"release,omitempty"`
 }
 
 // RunResult is the answer to "run".

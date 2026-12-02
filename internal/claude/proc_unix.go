@@ -8,15 +8,15 @@ import (
 	"time"
 )
 
-// endProcess asks a local process to exit (SIGTERM) and waits up to 15 s, then kills it.
-func endProcess(ctx context.Context, pid int) error {
+// endProcess asks a local process to exit (SIGTERM) and waits up to grace, then kills it.
+func endProcess(ctx context.Context, pid int, grace time.Duration) error {
 	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
 		if err == syscall.ESRCH {
 			return nil
 		}
 		return err
 	}
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(grace)
 	for time.Now().Before(deadline) {
 		if syscall.Kill(pid, 0) == syscall.ESRCH {
 			return nil

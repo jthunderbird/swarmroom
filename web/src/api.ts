@@ -6,13 +6,16 @@ export interface Session {
   pid: number; startedAt: number; activity: number; rc: boolean; running: boolean;
   ui: 'working' | 'waiting' | 'idle' | 'stale' | 'failed' | 'loggedout' | 'offline';
   held?: string; // terminal id when swarmroom's agent holds the session
+  harness?: 'codex' | 'opencode' | 'omp'; // absent for Claude Code
+  conversation?: string; // a harness session's own id, once it has one
 }
 export interface HostState {
   id: string; name: string; ssh?: string; local: boolean; polled: boolean; auth: string; needsLogin: boolean;
   reachable: boolean; error?: string; noClaude?: boolean; loggedIn: boolean; version?: string; latencyMs: number;
+  agent: boolean; // swarmroom's agent there is connected
   sessions: Session[];
 }
-export interface TermInfo { id: string; host: string; kind: 'shell' | 'attach'; session?: string; title: string; cwd?: string; alive: boolean; started: string; viewers: number }
+export interface TermInfo { id: string; host: string; kind: 'shell' | 'attach'; session?: string; title: string; cwd?: string; alive: boolean; started: string; viewers: number; mine?: boolean }
 export interface State {
   version: string; hosts: HostState[]; terms: TermInfo[];
   hivewire: { running: boolean; error?: string };
@@ -33,7 +36,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const api = {
   state: () => call<State>('GET', '/api/state'),
-  newSession: (b: { host: string; cwd: string; name: string; model: string; permissionMode: string; remoteControl: boolean; prompt: string }) =>
+  newSession: (b: { host: string; harness?: string; cwd: string; name: string; model: string; permissionMode: string; remoteControl: boolean; prompt: string }) =>
     call<{ id: string; term?: string }>('POST', '/api/sessions', b),
   takeOver: (host: string, sessionId: string, force = false) => call<{ id: string; term?: string }>('POST', '/api/sessions/takeover', { host, sessionId, force }),
   action: (host: string, id: string, verb: 'stop' | 'respawn' | 'rm') => call('POST', '/api/sessions/action', { host, id, verb }),

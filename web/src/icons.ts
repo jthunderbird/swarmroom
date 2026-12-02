@@ -35,6 +35,7 @@ const I: Record<string, string> = {
   bell:'<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   hash:'<line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/>',
   ext:'<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  tab:'<path d="M3 21V5a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v3h7a2 2 0 0 1 2 2v11"/><path d="M3 21h18"/>',
   side:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>',
 };
 

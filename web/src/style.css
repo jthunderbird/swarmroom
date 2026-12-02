@@ -121,6 +121,7 @@ kbd{font:500 10.5px var(--mono);color:var(--muted);border:1px solid var(--border
 .badge.idle{color:var(--muted);background:var(--hover)}
 .badge.stale{color:var(--faint);border:1px dashed var(--border2)}
 .badge.loggedout,.badge.offline{color:var(--bad);background:var(--bad-bg)}
+.badge.hn{color:var(--accent);background:var(--accent-bg);font-weight:500}
 .badge.rcb{color:var(--accent);background:var(--accent-bg)}
 .badge.host{color:var(--muted);background:var(--hover);font-weight:500}
 
@@ -141,6 +142,9 @@ kbd{font:500 10.5px var(--mono);color:var(--muted);border:1px solid var(--border
 .seg button{padding:5px 9px;color:var(--muted);display:flex;align-items:center;gap:6px;font-size:12px}
 .seg button+button{border-left:1px solid var(--border)}
 .seg button:hover{background:var(--hover);color:var(--text)}
+.harnesspick{width:max-content}
+.harnesspick button.on{background:var(--accent-bg);color:var(--accent)}
+.modal [hidden]{display:none!important}
 .seg button.on{background:var(--accent-bg);color:var(--accent)}
 .btn{display:inline-flex;align-items:center;gap:7px;padding:6px 11px;border-radius:8px;border:1px solid var(--border2);background:var(--elev);font-weight:500;font-size:12.5px;transition:background .12s,border-color .12s}
 .btn:hover{background:var(--hover)}
@@ -195,6 +199,16 @@ kbd{font:500 10.5px var(--mono);color:var(--muted);border:1px solid var(--border
 .splitbtn{display:flex;align-items:center;gap:2px;padding:0 6px;height:26px;border-radius:7px;color:var(--muted);font-size:11.5px;font-weight:500}
 .splitbtn:hover{background:var(--hover);color:var(--text)}
 .pbody{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}
+.pbody[hidden]{display:none!important}
+.ttl.ptabs{gap:2px;overflow-x:auto;scrollbar-width:none}
+.ttl.ptabs::-webkit-scrollbar{display:none}
+.ptab{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 4px 0 8px;border-radius:6px;border:1px solid transparent;background:none;color:var(--muted);font:inherit;cursor:pointer;white-space:nowrap;flex:none;max-width:260px;overflow:hidden}
+.ptab b{font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.ptab:hover{background:var(--hover);color:var(--text)}
+.ptab.on{background:var(--hover);border-color:var(--border);color:var(--text);cursor:default;max-width:none}
+.ptab .tx{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border:0;border-radius:4px;background:none;color:var(--faint);padding:0;cursor:pointer;opacity:.6}
+.ptab .tx:hover{background:var(--border);color:var(--text);opacity:1}
+.ptab .sdot{width:7px;height:7px}
 
 /* ---------- claude session ---------- */
 .cc{flex:1;min-height:0;background:var(--term);color:var(--term-text);font:12.5px/1.6 var(--mono);display:flex;flex-direction:column}
@@ -359,6 +373,7 @@ textarea.input{min-height:78px;resize:vertical;font:12.5px/1.5 var(--mono)}
 .sw{width:34px;height:20px;border-radius:99px;background:var(--border2);position:relative;flex:none;transition:background .15s;margin-top:2px}
 .sw::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
 .sw.on{background:var(--accent-strong)}.sw.on::after{transform:translateX(14px)}
+select.hivehost{margin-left:8px;background:var(--panel);border:1px solid var(--border2);border-radius:6px;padding:1px 4px;font-size:12px;color:var(--muted);max-width:160px}
 .hostpick{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .hostpick button{border:1px solid var(--border2);border-radius:9px;padding:9px;text-align:left;display:flex;flex-direction:column;gap:3px;background:var(--panel)}
 .hostpick button small{color:var(--faint);font-size:11px}

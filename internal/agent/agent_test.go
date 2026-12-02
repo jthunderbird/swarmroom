@@ -42,7 +42,7 @@ func startAgent(t *testing.T) *Client {
 	t.Cleanup(func() {
 		ln.Close()
 		for _, tm := range a.terms {
-			tm.signal(syscall.SIGKILL)
+			tm.terminate(true)
 		}
 	})
 	c, err := net.Dial("unix", SockPath())

@@ -17,17 +17,33 @@ const lightTheme = {
   brightBlack: '#5d6576', brightRed: '#ef4444', brightGreen: '#10b981', brightYellow: '#c98a04', brightBlue: '#3b82f6', brightMagenta: '#a855f7', brightCyan: '#06b6d4', brightWhite: '#ffffff',
 };
 
-/** Copy text, falling back to execCommand where the clipboard API is unavailable (plain http). */
+/** Copy text, falling back to execCommand where the clipboard API is unavailable (plain http).
+ *  Tells the page (a "swarmroom:copied" event) so it can say so. */
 function copyText(t: string) {
-  if (navigator.clipboard && window.isSecureContext) { void navigator.clipboard.writeText(t).catch(() => fallbackCopy(t)); return; }
-  fallbackCopy(t);
+  if (!t) return;
+  const done = () => window.dispatchEvent(new CustomEvent('swarmroom:copied', { detail: t.length }));
+  if (navigator.clipboard && window.isSecureContext) { void navigator.clipboard.writeText(t).then(done, () => { if (fallbackCopy(t)) done(); }); return; }
+  if (fallbackCopy(t)) done();
 }
-function fallbackCopy(t: string) {
+function fallbackCopy(t: string): boolean {
+  const back = document.activeElement as HTMLElement | null;
   const ta = document.createElement('textarea');
   ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
   document.body.append(ta); ta.select();
-  try { document.execCommand('copy'); } catch { /* nothing more to try */ }
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { /* nothing more to try */ }
   ta.replaceWith();
+  back?.focus(); // the terminal keeps the keyboard
+  return ok;
+}
+/** Decode an OSC 52 payload ("c;<base64>") into text; null for a query or anything else. */
+function osc52Text(data: string): string | null {
+  const b64 = data.slice(data.indexOf(';') + 1);
+  if (!b64 || b64 === '?') return null;
+  try {
+    const bin = atob(b64);
+    return new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
+  } catch { return null; }
 }
 
 /** Keys the app handles itself even while a terminal has focus. */
@@ -44,10 +60,12 @@ export class TermView {
   private retry = 0;
   private opened = false;
   private wantFocus = false;
-  onExit: () => void = () => {};
+  /** The terminal ended ('exited'), or swarmroom could not reach it after retrying ('lost'). */
+  onExit: (why: 'exited' | 'lost') => void = () => {};
   /** Called once, when the first output arrives. */
   onFirstData: () => void = () => {};
   private gotData = false;
+  private touched = 0; // last mouse or key use of this view
 
   constructor(public id: string) {
     this.el = document.createElement('div');
@@ -77,6 +95,30 @@ export class TermView {
       }
       if (e.ctrlKey && e.shiftKey && k === 'c') { if (this.term.hasSelection()) copyText(this.term.getSelection()); e.preventDefault(); return false; }
       return true;
+    });
+    // Copying. Programs that handle the mouse themselves (Claude Code does) select text on their
+    // own and put it on the clipboard with OSC 52, the way they do over ssh; xterm.js ignores
+    // that unless asked. Only a copy right after you used this view is taken, so a selection made
+    // on another device showing the same terminal doesn't land on this one's clipboard.
+    this.term.parser.registerOscHandler(52, data => {
+      const t = osc52Text(data);
+      if (t !== null && Date.now() - this.touched < 5000) copyText(t);
+      return true;
+    });
+    // A selection made in the terminal itself (Shift+drag over such a program, or any drag
+    // otherwise) is copied as soon as it is made, like Claude Code does.
+    this.el.addEventListener('mousedown', () => { this.touched = Date.now(); }, true);
+    this.el.addEventListener('mouseup', () => {
+      this.touched = Date.now();
+      setTimeout(() => { if (this.term.hasSelection()) copyText(this.term.getSelection()); });
+    }, true);
+    this.el.addEventListener('keydown', () => { this.touched = Date.now(); }, true);
+    // Right-click over a selection copies it instead of opening the browser's menu (which
+    // would clear the selection).
+    this.el.addEventListener('contextmenu', e => {
+      if (!this.term.hasSelection()) return;
+      e.preventDefault();
+      copyText(this.term.getSelection());
     });
     this.term.onData(d => this.send(new TextEncoder().encode(d)));
     this.term.onBinary(d => this.send(Uint8Array.from(d, c => c.charCodeAt(0))));
@@ -123,8 +165,8 @@ export class TermView {
     ws.onclose = ev => {
       this.ws = null;
       if (this.closed) return;
-      if (ev.reason === 'exited' || ev.code === 1008) { this.onExit(); return; }
-      if (ev.code === 1006 && this.retry > 8) { this.onExit(); return; }
+      if (ev.reason === 'exited' || ev.code === 1008) { this.onExit('exited'); return; }
+      if (ev.code === 1006 && this.retry > 8) { this.onExit('lost'); return; }
       setTimeout(() => this.connect(), Math.min(5000, 300 * 2 ** this.retry++));
     };
     this.ws = ws;
