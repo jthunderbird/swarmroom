@@ -41,7 +41,8 @@ export const api = {
   state: () => call<State>('GET', '/api/state'),
   newSession: (b: { host: string; harness?: string; cwd: string; name: string; model: string; permissionMode: string; remoteControl: boolean; prompt: string }) =>
     call<{ id: string; term?: string }>('POST', '/api/sessions', b),
-  takeOver: (host: string, sessionId: string, force = false) => call<{ id: string; term?: string }>('POST', '/api/sessions/takeover', { host, sessionId, force }),
+  takeOver: (host: string, sessionId: string, force = false, rc = false) => call<{ id: string; term?: string }>('POST', '/api/sessions/takeover', { host, sessionId, force, rc }),
+  remoteControl: (host: string, sessionId: string) => call('POST', '/api/sessions/rc', { host, sessionId }),
   action: (host: string, id: string, verb: 'stop' | 'respawn' | 'rm') => call('POST', '/api/sessions/action', { host, id, verb }),
   newTerm: (b: { host: string; kind: 'shell' | 'attach'; cwd?: string; session?: string; cols?: number; rows?: number }) =>
     call<TermInfo>('POST', '/api/terms', b),

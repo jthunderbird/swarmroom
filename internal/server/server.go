@@ -196,6 +196,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sessions", s.newSession)
 	mux.HandleFunc("POST /api/sessions/action", s.sessionAction)
 	mux.HandleFunc("POST /api/sessions/takeover", s.takeOver)
+	mux.HandleFunc("POST /api/sessions/rc", s.remoteControl)
 	mux.HandleFunc("GET /api/fs/list", s.fsList)
 	mux.HandleFunc("POST /api/fs/op", s.fsOp)
 	mux.HandleFunc("GET /api/fs/get", s.fsGet)
@@ -404,6 +405,7 @@ func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Host, SessionID string
 		Force           bool // take over even in the middle of a turn
+		RC              bool // and turn Remote Control on
 	}
 	if err := decode(r, &req); err != nil {
 		fail(w, 400, err)
@@ -437,6 +439,9 @@ func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { s.mu.Lock(); delete(s.takeovers, key); s.mu.Unlock() }()
+	if req.RC {
+		sess.RC = true // the session comes back up with Remote Control
+	}
 	if sess.Kind != "background" && sess.Status == "busy" && !req.Force {
 		fail(w, 409, errors.New("the session is in the middle of a turn"))
 		return
@@ -480,6 +485,55 @@ func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
 	}
 	s.poke()
 	writeJSON(w, map[string]string{"id": id})
+}
+
+// remoteControl turns Remote Control on in a Claude Code session that runs in swarmroom's agent,
+// by typing /remote-control into its terminal. Any other session is taken over with Remote
+// Control instead (takeover with rc).
+func (s *Server) remoteControl(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Host, SessionID string }
+	if err := decode(r, &req); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	s.mu.Lock()
+	var sess *claude.Session
+	for _, x := range s.snaps[req.Host].Sessions {
+		if x.SessionID == req.SessionID || x.ID == req.SessionID {
+			x := x
+			sess = &x
+		}
+	}
+	s.mu.Unlock()
+	if sess == nil || sess.Harness != "" {
+		fail(w, 404, errors.New("not a Claude Code session"))
+		return
+	}
+	_, held := s.agentTerms()
+	_, aid, ok := splitAgentID(held[req.Host][sess.PID])
+	c := s.connectedAgent(req.Host)
+	if !ok || c == nil || !sess.Running {
+		fail(w, 409, errors.New("the session does not run in swarmroom's agent: take it over with Remote Control instead"))
+		return
+	}
+	if sess.UI == "working" {
+		fail(w, 409, errors.New("the session is in the middle of a turn: try again when it finishes"))
+		return
+	}
+	st, err := c.Attach(aid, 0, 0)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	_, err = st.Write([]byte("/remote-control\r"))
+	time.Sleep(300 * time.Millisecond)
+	st.Close()
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	s.poke()
+	writeJSON(w, map[string]bool{"ok": true})
 }
 
 func (s *Server) newTerm(w http.ResponseWriter, r *http.Request) {

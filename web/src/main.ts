@@ -273,7 +273,8 @@ function rcPill(s: Session) {
   const tip = st === 'live'
     ? 'Remote Control connected: reachable from claude.ai and the Claude app.'
     : 'Remote Control off. New sessions start with it on (Settings); in a running session type /remote-control.';
-  return `<span class="rcpill ${st}" title="${tip}">${ic('rc')}${st === 'off' ? 'off' : 'RC'}</span>`;
+  const on = st === 'off' && !s.harness && s.ui !== 'offline' && s.ui !== 'loggedout';
+  return `<span class="rcpill ${st}${on ? ' can' : ''}" ${on ? `data-act="rcon" data-host="${esc(s.host)}" data-id="${esc(s.id)}"` : ''} title="${on ? 'Remote Control is off. Click to turn it on.' : tip}">${ic('rc')}${st === 'off' ? 'off' : 'RC'}</span>`;
 }
 function sessionItem(s: Session) {
   const cur = current === wsKeyOf(s);
@@ -439,6 +440,7 @@ function syncPadTheme() {
 // and resumed in swarmroom (in its agent, or in the background where there is none; same conversation, name and Remote Control). A session in the
 // middle of a turn is taken over when the turn finishes.
 const takeovers = new Map<string, { state: 'waiting' | 'running' | 'error'; msg?: string }>();
+const rcWanted = new Set<string>(); // sessions to bring up with Remote Control on when taken over
 const wantTake = new Set<string>(); // sessions the user opened this visit (restored layouts never take over by themselves)
 const takeKey = (host: string, sid: string) => host + '|' + sid;
 // A Codex, OpenCode or omp session is named after its process, so resuming it in the agent
@@ -461,7 +463,7 @@ async function takeOver(s: Session, force = false) {
   takeovers.set(k, { state: 'running' });
   refreshPanes();
   try {
-    const r = await api.takeOver(s.host, s.sessionId, force);
+    const r = await api.takeOver(s.host, s.sessionId, force, rcWanted.delete(k));
     if (r.id && r.id !== s.sessionId && s.harness) renameSession(s.host, s.sessionId, r.id);
     if (r.term) heldHint.set(takeKey(s.host, r.id && s.harness ? r.id : s.sessionId), { term: r.term, at: Date.now() });
     takeovers.delete(k);
@@ -862,6 +864,7 @@ function sessionMenu(btn: Element, host: string, id: string) {
     <button class="mi" data-pact="side">${ic('right')}Open to the side</button>
     <button class="mi" data-pact="hive"><span style="color:var(--hive)">${ic('hive')}</span>Hivewire for this session</button>
     <button class="mi" data-pact="term">${ic('term')}Terminal in ${esc(base(s.cwd))}</button>
+    ${!s.harness && !s.rc && s.ui !== 'offline' ? `<button class="mi" data-pact="rc">${ic('rc')}Turn on Remote Control</button>` : ''}
     ${s.kind === 'background' ? `<div class="msep"></div>
     ${s.running ? `<button class="mi" data-pact="stop">${ic('stop')}Stop<small>claude stop</small></button>` : `<button class="mi" data-pact="respawn">${ic('refresh')}Respawn<small>claude respawn</small></button>`}
     ${s.running ? '' : `<button class="mi danger" data-pact="rm">${ic('x')}Remove<small>claude rm</small></button>`}` : ''}`, 'left', async b => {
@@ -872,7 +875,27 @@ function sessionMenu(btn: Element, host: string, id: string) {
     if (a === 'hive') splitLeaf(focus, 'row', { k: 'hive', host, id });
     if (a === 'term') { const t = await openShell(host, s.cwd); if (t) splitLeaf(focus, 'col', { k: 'term', id: t.id }); }
     if (a === 'stop' || a === 'respawn' || a === 'rm') sessionAction(host, s.id, a);
+    if (a === 'rc') void turnOnRC(host, s.id);
   });
+}
+/** Turn Remote Control on for a session: typed into its terminal when swarmroom already holds it,
+ *  otherwise by resuming the session in swarmroom with Remote Control on (also for one that is stopped). */
+async function turnOnRC(host: string, id: string) {
+  const s = findSession(host, id);
+  if (!s || s.harness || s.rc) return;
+  try {
+    if (s.held && s.running) {
+      await api.remoteControl(host, s.sessionId);
+      toast(`Remote Control is turning on for ${esc(s.name)}`);
+      poll();
+      return;
+    }
+    if (s.running && s.kind !== 'background' && !confirm(`Turn on Remote Control for "${s.name}"?\n\nIt is open in another terminal. swarmroom closes it there and resumes the same conversation here with Remote Control on.`)) return;
+    rcWanted.add(takeKey(s.host, s.sessionId));
+    wantTake.add(wsKeyOf(s));
+    showIn({ k: 'session', host, id: s.sessionId });
+    setTimeout(driveTakeovers);
+  } catch (e) { toast(errMsg(e), 'err'); }
 }
 function hostMenu(btn: Element, id: string) {
   const h = hostOf(id);
@@ -1132,9 +1155,10 @@ document.addEventListener('click', async e => {
   if (t.tagName === 'A') e.preventDefault();
   if (t.closest('#side') && !['drawer', 'togglehost', 'smenu', 'hmenu', 'theme'].includes(a)) document.body.classList.remove('drawer');
   switch (a) {
-    case 'open': if (target.closest('[data-act="side"],[data-act="smenu"]')) return; showIn({ k: 'session', host, id }); break;
+    case 'open': if (target.closest('[data-act="side"],[data-act="smenu"],[data-act="rcon"]')) return; showIn({ k: 'session', host, id }); break;
     case 'side': e.stopPropagation(); showIn({ k: 'session', host, id }, 'right'); break;
     case 'smenu': e.stopPropagation(); sessionMenu(t, host, id); break;
+    case 'rcon': e.stopPropagation(); void turnOnRC(host, id); break;
     case 'hmenu': e.stopPropagation(); hostMenu(t, id); break;
     case 'home': switchTo('home'); break;
     case 'togglehost': {
