@@ -10,3 +10,6 @@ import (
 func NoWindow(c *exec.Cmd) {
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 }
+
+// Background prepares a command swarmroom runs for itself: on Windows that is only NoWindow.
+func Background(c *exec.Cmd) { NoWindow(c) }

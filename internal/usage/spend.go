@@ -101,7 +101,7 @@ func opencodeSpend(ctx context.Context, bin string) []Spend {
 		}{{"today", "1"}, {"7d", "7"}} {
 			c, cancel := context.WithTimeout(ctx, 20*time.Second)
 			cmd := exec.CommandContext(c, bin, "stats", "--days", d.days)
-			hosts.NoWindow(cmd)
+			hosts.Background(cmd)
 			b, err := cmd.Output()
 			cancel()
 			if err != nil {

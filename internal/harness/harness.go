@@ -179,7 +179,7 @@ func Probe(ctx context.Context, host string, local bool, run claude.ScriptRunner
 		}
 		run = func(ctx context.Context, script string) ([]byte, error) {
 			c := exec.CommandContext(ctx, "sh", "-c", script)
-			hosts.NoWindow(c)
+			hosts.Background(c)
 			return c.CombinedOutput()
 		}
 	}

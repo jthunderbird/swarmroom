@@ -166,7 +166,7 @@ func version(ctx context.Context, id, bin string) string {
 	c, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(c, bin, "--version")
-	hosts.NoWindow(cmd)
+	hosts.Background(cmd)
 	out, _ := cmd.Output()
 	v := firstVersion(string(out))
 	mu.Lock()
