@@ -649,7 +649,7 @@ function viewTitle(v: View, l?: Leaf) {
   if (v.k === 'session') {
     const s = findSession(v.host, v.id), h = hostOf(v.host);
     if (!s) return `${ic('session', 'k-session')}<b>${esc(v.id)}</b>`;
-    return `${ic('session', 'k-session')}<b>${esc(s.name)}</b><span class="badge host">${esc(h?.name ?? '')}</span><span class="badge ${s.ui}">${LABEL[s.ui]}</span>${rcPill(s)}`;
+    return `${ic('session', 'k-session')}<b>${esc(s.name)}</b><span class="badge host">${esc(h?.name ?? '')}</span>${s.ui === 'working' ? '' : `<span class="badge ${s.ui}">${LABEL[s.ui]}</span>`}${rcPill(s)}`;
   }
   if (v.k === 'term') { const t = termOf(v.id); return `${ic('term', 'k-term')}<b>${esc(t ? hostOf(t.host)?.name ?? t.host : 'terminal')}</b><span class="sub">${esc(t?.cwd || '')}</span>`; }
   if (v.k === 'pad') return `${ic('pad', 'k-pad')}<b>Promptpad</b>`;

@@ -25,7 +25,7 @@ body.dragging{cursor:col-resize;user-select:none}
 .pane .pbody{position:relative}
 .appimg{object-fit:contain;border-radius:4px}
 .appbtn .glyph .appimg{width:22px;height:22px}
-img.logo{width:26px;height:26px;border-radius:8px;display:block}
+img.logo{width:44px;height:44px;margin:-6px -4px -6px -6px;border-radius:0;background:none;box-shadow:none;display:block}
 .errtext{color:var(--bad)}
 .appbtn .glyph:has(.appimg){background:none}
 .appbtn .glyph .appimg{width:30px;height:30px;border-radius:7px}

@@ -1,10 +1,56 @@
+<p align="center"><img src="assets/swarmroom-icon.png" width="120" alt="swarmroom"></p>
+
 # swarmroom
 
-One window for all of your Claude Code sessions (and Codex, OpenCode and omp ones), on this computer and over SSH. You get real terminals and split panes. [promptpad](https://github.com/jthunderbird/promptpad) is there for the prompts you haven't sent yet, and [hivewire](https://github.com/jthunderbird/hivewire) for watching every subagent live. Both are built in: swarmroom is a single executable with nothing else to install.
+**See every AI coding agent you have running, on every machine you own, in one window, and never lose one again.** swarmroom lists your Claude Code, Codex, OpenCode and omp sessions on this computer and over SSH, shows which are working and which are waiting for you, and opens any of them next to a terminal, your unsent prompts, a live view of their subagents, and a file browser that moves files to and from any host.
 
-swarmroom doesn't replace Claude Code. It drives the `claude` CLI you already use, so sessions behave exactly as they do in a terminal. Sessions and terminals run inside **swarmroom's agent** on each host, a small tmux-like holder built into swarmroom. They keep running when you close swarmroom, reload the page or lose the network, and you come back to exactly the screen you left.
+![swarmroom: a Claude Code session beside a terminal, the session list with live status on the left, tools and plan usage at the bottom left](docs/img/hero.png)
 
-## What it does
+*The projects, sessions and usage numbers in these pictures are made up.*
+
+**Download:** [latest release](https://github.com/jthunderbird/swarmroom/releases/latest)
+
+| You have | Get this file | Notes |
+| --- | --- | --- |
+| Windows 10 or 11 | `swarmroom-windows-amd64.exe` (ARM: `-arm64.exe`) | One portable file. Windows may warn about an unrecognized app because it is not code-signed yet: choose More info, then Run anyway. |
+| Linux | `swarmroom-linux-amd64` or `-arm64` | `chmod +x` it and run it. `--install-launcher` adds it to your application menu. |
+| macOS (Apple silicon) | `swarmroom-darwin-arm64` | `chmod +x` it and run it; `--install-launcher` makes `~/Applications/swarmroom.app`. Not tested on a Mac yet. |
+
+swarmroom needs Chrome or Edge for its window (it opens an app window with no browser chrome), and the agent CLIs you want to use, installed as you normally do. It is a single file; promptpad and hivewire are inside it.
+
+## So what?
+
+If you use AI coding agents for real work you end up with five terminals on the laptop, two SSH windows to the dev server, and one on the home lab. Which one is waiting for a permission? Which one finished an hour ago? Did closing that window just kill the one that was halfway through a refactor?
+
+swarmroom puts them in one place:
+
+- **You see state at a glance.** A pulsing green dot is working, amber means it needs you, and every session shows whether Remote Control is on. The most recently active are on top.
+- **Closing things stops hurting.** Sessions and terminals live in a small background agent on each host (like tmux, built in, nothing to install). Close swarmroom, reload the page, lose the network, close the laptop: everything is still running and you come back to the same screen. Closing the app window ends only the window.
+- **Any session, wherever it started.** One that you started in some other terminal moves into swarmroom when you open it, keeping its conversation.
+- **Your whole setup around it.** Split panes like VS Code: a session, a terminal in its folder, [promptpad](https://github.com/jthunderbird/promptpad) for the prompts you have not sent yet, and [hivewire](https://github.com/jthunderbird/hivewire) for every subagent, live.
+- **Remote machines are not second class.** Add a host from your `~/.ssh/config` and its sessions, terminals, files and subagents are right there. The same window can show this computer and three servers.
+- **You see what you are spending.** The panel at the bottom left lists the coding tools installed on the host you are looking at, with your Claude and Codex 5 hour and 7 day plan usage and time to reset, and tokens and cost for OpenCode and omp.
+
+swarmroom does not replace Claude Code or the others. It drives the CLIs you already use, so a session behaves exactly as it does in a terminal.
+
+## Moving files, any direction
+
+![The Files page: browse any host, drag files in from your file manager, download, rename, drag between two hosts](docs/img/files.png)
+
+The Files button under Hivewire opens a file browser for this computer or any host (pick it at the top). Drag files or whole folders in from Explorer, Finder or your file manager to upload, download with a click (folders come as a zip), and drag between two Files panes to copy from one host to another. It works the same on Windows, Linux and macOS, locally and over SSH.
+
+## Tools and plan usage
+
+![The panel at the bottom left: Claude Code and Codex with 5 hour and 7 day bars and time to reset, OpenCode, omp with tokens and cost](docs/img/tools.png)
+
+Each host lists the tools installed on it. Claude Code and Codex show how much of the 5 hour and 7 day plan windows is used and when each resets; an idle account with nothing used shows no bars. OpenCode and omp bill by the token, so they show tokens and cost for today and the last 7 days. Each host's own agent reads that host's own files, and only percentages and times travel to the window.
+
+## An app, not a browser tab
+
+swarmroom opens in a Chrome or Edge app window with its own profile. Closing the window ends swarmroom (no tray icon left behind on Windows) and leaves your sessions running in the agent; starting swarmroom again shows the one that runs, or opens the window of the new one. You can also open its address from any other browser or device.
+
+## Everything it does
+
 
 - **Every session, however it started.** The sidebar lists sessions by host, most recently active first, under the names you know from `/resume`, such as "OBD2 support feasibility assessment". Each one has a status (working, needs you, idle, stale, logged out, host offline) and a **Remote Control** pill that shows whether it's reachable from claude.ai and the Claude app.
 - **Open any session in a pane.** Sessions started in swarmroom open straight away. A session started in some other terminal is moved into swarmroom when you open it: swarmroom closes it there and resumes it in its agent (about a second), with the same conversation, name and Remote Control. If it's in the middle of a turn, swarmroom waits for the turn to finish first. Background sessions (`claude --bg`) attach directly with `claude attach`.
@@ -31,7 +77,7 @@ swarmroom doesn't replace Claude Code. It drives the `claude` CLI you already us
 Download the binary for your platform from [Releases](https://github.com/jthunderbird/swarmroom/releases).
 
 - **Windows:** double-click `swarmroom-windows-amd64.exe`. swarmroom runs in the system tray (Open, Open in browser, Quit, Quit and end sessions) and opens its window. There's no console window. Errors pop up in a message box and are logged to `%AppData%\swarmroom\swarmroom.log`.
-- **Linux and macOS:** run `./swarmroom-linux-amd64` in a terminal. It keeps running until you press Ctrl+C.
+- **Linux and macOS:** run `./swarmroom-linux-amd64` (or `swarmroom-darwin-arm64`). It opens its window and ends when you close it or press Ctrl+C. `swarmroom --install-launcher` adds it to your application menu (Linux) or `~/Applications` (macOS) so you can start it like any app.
 
 swarmroom listens on **all network interfaces on port 7878**, so you can open `http://<that machine>:7878/` from any other device. If 7878 is taken, it uses the next free port and logs which one. This happens when another swarmroom is running, or when an editor like VS Code Remote-SSH forwards that port.
 
@@ -100,12 +146,14 @@ Every push to `main` builds Linux, Windows and macOS binaries and publishes a re
 
 ## Not done yet
 
-- Login page.
+- Authentication. There is no login in the app (see Access); put it behind a tailnet, an SSH tunnel or a reverse proxy with a login if it is reachable by anyone else.
 - Codex, OpenCode and omp sessions on Windows itself aren't listed (finding them reads Linux `/proc`); new ones can still be started there. On macOS hosts they aren't listed either, and no agent is bundled for remote macOS hosts.
 - There's no "send this promptpad block to that session" button yet. Copy the prompt in promptpad and paste it into the session.
-- Remote Control can't be switched on or off for a session that's already running. In that session, type `/remote-control` instead.
+- Remote Control can be turned on for a listed session but not off again; turn it off in that session with `/remote-control`.
 - Android app: later, as a thin client of the same web UI.
 
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+Claude, Claude Code, OpenAI and Codex are trademarks of their owners. swarmroom shows their marks only to say which tool a session is; it is not affiliated with or endorsed by them.
