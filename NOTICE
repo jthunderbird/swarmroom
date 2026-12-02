@@ -15,3 +15,5 @@ Built in:
 - hivewire, https://github.com/jthunderbird/hivewire (compiled in as a Go package)
 - promptpad, MIT License, https://github.com/jthunderbird/promptpad (its released web build is
   bundled; it includes its own third-party notices)
+- The Claude and OpenAI marks shown beside sessions use shapes from Simple Icons (CC0, https://simpleicons.org).
+  The marks are trademarks of Anthropic and OpenAI; they are used only to say which tool a session is.
