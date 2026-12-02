@@ -486,3 +486,5 @@ select.hivehost{margin-left:8px;background:var(--panel);border:1px solid var(--b
 .fb-path .pedit:hover{color:var(--text);background:var(--elev)}
 .rcpill.can{cursor:pointer}
 .rcpill.can:hover{color:var(--text);border-color:var(--accent-ring);background:var(--accent-bg)}
+.uspend{display:flex;gap:10px;margin:3px 0 0 21px;font:500 10.5px/14px Inter,sans-serif;color:var(--muted);flex-wrap:wrap}
+.uspend i{font-style:normal;color:var(--faint)}

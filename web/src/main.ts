@@ -312,6 +312,7 @@ function until(at: number) {
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
   return d ? `${d}d${h}h` : h ? `${h}h${m}m` : `${m}m`;
 }
+const tokens = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M tok' : n >= 1e3 ? Math.round(n / 1e3) + 'K tok' : n + ' tok';
 const usageClass = (p: number) => p >= 80 ? 'bad' : p >= 50 ? 'warn' : 'ok';
 /** Bottom of the sidebar: the coding tools installed on the host you are looking at, and plan usage where there is some. */
 function toolsPanel() {
@@ -328,7 +329,8 @@ function toolsPanel() {
       const tip = `${w.label} window: ${p}% used${w.resetsAt ? `, resets in ${until(w.resetsAt)}` : ''}${t.estimated ? ' (last known)' : ''}`;
       return `<div class="ubar" title="${esc(tip)}"><span class="ul">${esc(w.label)}</span><span class="bar"><i class="${usageClass(w.pct)}" style="width:${Math.max(p, 2)}%"></i></span><span class="up">${p}%</span><span class="ur">${w.resetsAt ? until(w.resetsAt) : ''}</span></div>`;
     }).join('');
-    return `<div class="tool ${t.signedIn ? '' : 'dim'}"><div class="th"><span class="toolmark lg" title="${esc(t.name)}">${logo(t.id)}</span><b>${esc(t.name)}</b><small>${esc(sub)}</small></div>${bars}</div>`;
+    const spend = (t.spend ?? []).map(x => `<span title="${esc(x.label)}: ${x.tokens.toLocaleString()} tokens${x.cost ? ', $' + x.cost.toFixed(2) : ''}"><i>${esc(x.label)}</i> ${tokens(x.tokens)}${x.cost ? ' · $' + (x.cost < 10 ? x.cost.toFixed(2) : Math.round(x.cost)) : ''}</span>`).join('');
+    return `<div class="tool ${t.signedIn ? '' : 'dim'}"><div class="th"><span class="toolmark lg" title="${esc(t.name)}">${logo(t.id)}</span><b>${esc(t.name)}</b><small>${esc(sub)}</small></div>${bars}${spend ? `<div class="uspend">${spend}</div>` : ''}</div>`;
   }).join('');
   return `<div class="tools">${h.local ? '' : `<div class="toolshost">${ic('server', 'xs')} ${esc(h.name)}</div>`}${rows}</div>`;
 }

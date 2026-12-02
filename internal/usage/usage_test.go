@@ -79,3 +79,26 @@ func TestFirstVersion(t *testing.T) {
 }
 
 func strconvI(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestOpenCodeStats(t *testing.T) {
+	out := "│Sessions                                              1 │\n│Total Cost                                        $1.25 │\n│Input                                             1.5M │\n│Output                                            12,300 │\n│Cache Read                                          900 │\n"
+	tok, cost := parseOpenCodeStats(out)
+	if tok != 1512300 || cost != 1.25 {
+		t.Fatalf("%d %v", tok, cost)
+	}
+}
+
+func TestOmpSpend(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "proj"), 0o755)
+	now := time.Now().UTC()
+	line := func(ago time.Duration, in, out int64, cost string) string {
+		return `{"type":"message","timestamp":"` + now.Add(-ago).Format(time.RFC3339) + `","message":{"role":"assistant","usage":{"input":` + strconvI(in) + `,"output":` + strconvI(out) + `,"cost":{"total":` + cost + `}}}}` + "\n"
+	}
+	body := `{"type":"session"}` + "\n" + line(time.Hour, 100, 50, "0.5") + line(48*time.Hour, 1000, 500, "2") + line(10*24*time.Hour, 9, 9, "9")
+	os.WriteFile(filepath.Join(dir, "proj", "a.jsonl"), []byte(body), 0o644)
+	got := ompSpendIn(dir, now)
+	if len(got) != 2 || got[0].Tokens != 150 || got[0].Cost != 0.5 || got[1].Tokens != 1650 || got[1].Cost != 2.5 {
+		t.Fatalf("%+v", got)
+	}
+}
