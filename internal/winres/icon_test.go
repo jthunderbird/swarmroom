@@ -1,7 +1,8 @@
-package main
+package winres
 
 import (
 	"bytes"
+	"debug/pe"
 	"encoding/binary"
 	"image"
 	"image/color"
@@ -19,7 +20,7 @@ func TestIcoFromPNG(t *testing.T) {
 	}
 	var p bytes.Buffer
 	png.Encode(&p, img)
-	ico, err := icoFromPNG(p.Bytes())
+	ico, err := ICO(p.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,11 +47,31 @@ func TestIcoFromPNG(t *testing.T) {
 }
 
 func TestRealIcon(t *testing.T) {
-	b, err := os.ReadFile("assets/swarmroom-icon.png")
+	b, err := os.ReadFile("../../assets/swarmroom-icon.png")
 	if err != nil {
 		t.Skip(err)
 	}
-	if _, err := icoFromPNG(b); err != nil {
+	if _, err := ICO(b); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestObject(t *testing.T) {
+	b, err := os.ReadFile("../../assets/swarmroom-icon.png")
+	if err != nil {
+		t.Skip(err)
+	}
+	for _, m := range []uint16{MachineAMD64, MachineARM64} {
+		obj, err := Object(b, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := pe.NewFile(bytes.NewReader(obj))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Machine != m || len(f.Sections) != 1 || f.Sections[0].Name != ".rsrc" || f.Sections[0].NumberOfRelocations != 7 || len(f.Symbols) != 1 {
+			t.Fatalf("machine %x: %+v", f.Machine, f.Sections[0])
+		}
 	}
 }

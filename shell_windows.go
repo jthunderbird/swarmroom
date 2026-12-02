@@ -13,6 +13,7 @@ import (
 
 	"github.com/jthunderbird/swarmroom/internal/agent"
 	"github.com/jthunderbird/swarmroom/internal/config"
+	"github.com/jthunderbird/swarmroom/internal/winres"
 )
 
 // On Windows swarmroom is built as a GUI program (no console window). It lives in the
@@ -31,7 +32,7 @@ func setupLogging() {
 
 func runShell(a *app) {
 	systray.Run(func() {
-		if ico, err := icoFromPNG(iconPNG); err == nil {
+		if ico, err := winres.ICO(iconPNG); err == nil {
 			systray.SetIcon(ico)
 		}
 		systray.SetTitle("swarmroom")

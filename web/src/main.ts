@@ -324,15 +324,19 @@ function toolsPanel() {
   if (!h || !tools.length) {
     return `<div class="acct"><div class="avatar">${ic('session', 'sm')}</div><div><b>Claude Code ${esc(hostOf('local')?.version || '')}</b><small>${hostOf('local')?.loggedIn ? 'signed in on this computer' : 'not signed in here'}</small></div></div>`;
   }
+  const fs = focusedSession();
   const rows = tools.map(t => {
-    const sub = [t.version, t.plan, t.signedIn ? '' : 'not signed in'].filter(Boolean).join(' · ');
+    // context use: of the session in view if it is this tool's, else of its most recent one
+    const mine = fs && (fs.harness ?? 'claude') === t.id ? [fs.sessionId, fs.conversation].filter(Boolean) : [];
+    const c = (t.ctx ?? []).find(x => mine.includes(x.id)) ?? (t.ctx ?? [])[0];
+    const ctx = c ? `<span class="ctx ${usageClass(c.pct)}" title="Context window ${Math.round(c.pct)}% full${(t.ctx ?? []).includes(c) && mine.includes(c.id) ? ' in the session you are in' : ' in its most recent session'}">CTX ${Math.round(c.pct)}%</span>` : '';
     const bars = (t.windows ?? []).map(w => {
       const p = Math.min(100, Math.round(w.pct));
       const tip = `${w.label} window: ${p}% used${w.resetsAt ? `, resets in ${until(w.resetsAt)}` : ''}${t.estimated ? ' (last known)' : ''}`;
       return `<div class="ubar" title="${esc(tip)}"><span class="ul">${esc(w.label)}</span><span class="bar"><i class="${usageClass(w.pct)}" style="width:${Math.max(p, 2)}%"></i></span><span class="up">${p}%</span><span class="ur">${w.resetsAt ? until(w.resetsAt) : ''}</span></div>`;
     }).join('');
     const spend = (t.spend ?? []).map(x => `<span title="${esc(x.label)}: ${x.tokens.toLocaleString()} tokens${x.cost ? ', $' + x.cost.toFixed(2) : ''}"><i>${esc(x.label)}</i> ${tokens(x.tokens)}${x.cost ? ' · $' + (x.cost < 10 ? x.cost.toFixed(2) : Math.round(x.cost)) : ''}</span>`).join('');
-    return `<div class="tool ${t.signedIn ? '' : 'dim'}"><div class="th"><span class="toolmark lg" title="${esc(t.name)}">${logo(t.id)}</span><b>${esc(t.name)}</b><small>${esc(sub)}</small></div>${bars}${spend ? `<div class="uspend">${spend}</div>` : ''}</div>`;
+    return `<div class="tool ${t.signedIn ? '' : 'dim'}"><div class="th"><span class="toolmark lg" title="${esc(t.name)}${t.version ? ' ' + esc(t.version) : ''}${t.plan ? ' · ' + esc(t.plan) : ''}">${logo(t.id)}</span><b>${esc(t.name)}</b>${ctx}${t.signedIn ? '' : '<small>not signed in</small>'}</div>${bars}${spend ? `<div class="uspend">${spend}</div>` : ''}</div>`;
   }).join('');
   return `<div class="tools">${h.local ? '' : `<div class="toolshost">${ic('server', 'xs')} ${esc(h.name)}</div>`}${rows}</div>`;
 }
@@ -348,12 +352,11 @@ function renderSide() {
       <button class="iconbtn" data-act="theme" title="Toggle theme">${ic(theme === 'dark' ? 'sun' : 'moon')}</button></div>
     <div class="apps">
       <button class="appbtn pad ${full === 'pad' ? 'on' : ''}" data-act="full" data-app="pad">
-        <span class="glyph">${ic('pad', 'lg')}</span><span class="t"><b>Promptpad</b><small>${S?.pad.version ? 'your unsent prompts · ' + esc(S.pad.version) : esc(S?.pad.error || '')}</small></span><kbd>Alt P</kbd></button>
+        <span class="glyph">${ic('pad', 'lg')}</span><span class="t"><b>Promptpad</b><small>${esc(S?.pad.error || 'your unsent prompts')}</small></span><kbd>Alt P</kbd></button>
       <button class="appbtn hive ${full === 'hive' ? 'on' : ''}" data-act="full" data-app="hive">
         <span class="glyph">${ic('hive', 'lg')}</span><span class="t"><b>Hivewire</b><small>${hw?.running ? '<span class="livedot"></span>live subagents' : '<span class="livedot off"></span>off'}</small></span><kbd>Alt H</kbd></button>
-    <button class="appbtn files ${full === 'files' ? 'on' : ''}" data-act="full" data-app="files" data-host="local" title="Browse and transfer files on this computer"><span class="glyph">${ic('folder', 'lg')}</span><span class="t"><b>Files</b><small>this computer</small></span></button>
+    <button class="appbtn files ${full === 'files' ? 'on' : ''}" data-act="full" data-app="files" data-host="local" title="Browse and transfer files on this computer"><span class="glyph">${ic('folder', 'lg')}</span><span class="t"><b>Files</b><small>this computer</small></span><kbd>Alt F</kbd></button>
     </div>
-    <button class="search" data-act="palette">${ic('search', 'sm')}<span>Search sessions, run command…</span><kbd>Ctrl ⇧ K</kbd></button>
     <div class="scroll">
       <div class="sec">Sessions<span class="sp"></span><button class="iconbtn" data-act="newsession" title="New session">${ic('plus', 'sm')}</button></div>
       <div class="legend" title="Remote Control per session"><span><span class="rcpill live">${ic('rc')}RC</span> remote live</span><span><span class="rcpill off">${ic('rc')}off</span> local only</span></div>
@@ -825,11 +828,7 @@ function renderTop() {
     <button class="iconbtn" id="menuBtn" data-act="drawer">${ic('menu')}</button>
     <div class="crumb">${ic('layout', 'sm')}<span class="hide-narrow">${s ? esc(s.name) : 'swarmroom'}</span>
       ${s ? `<span class="hide-narrow" style="color:var(--faint)">${esc(s.cwd)}</span>` : ''}</div>
-    <span class="sp"></span>
-    <div class="seg"><button data-act="split" data-dir="row" data-leaf="${focus}" title="Split the focused pane right (Ctrl+\\)">${ic('right', 'sm')}<span class="lbl">Split right</span></button>
-      <button data-act="split" data-dir="col" data-leaf="${focus}" title="Split the focused pane down (Ctrl+Shift+\\)">${ic('down', 'sm')}<span class="lbl">Split down</span></button>
-      <button data-act="hiveside" title="Hivewire for the focused session, beside it">${ic('hive', 'sm')}<span class="lbl">Hivewire</span></button>
-      <button data-act="padside" title="Promptpad beside the focused pane">${ic('pad', 'sm')}<span class="lbl">Promptpad</span></button></div>
+    <button class="topsearch" data-act="palette" title="Search sessions, open things, run commands">${ic('search', 'sm')}<span>Search sessions, run a command…</span><kbd>Ctrl ⇧ K</kbd></button>
     <button class="btn primary" data-act="newsession">${ic('plus', 'sm')}<span class="hide-narrow">New session</span></button>`;
 }
 function renderStatus() {
@@ -1142,7 +1141,7 @@ function palette() {
     { icon: ic('right'), t: 'Split right', sub: 'Ctrl \\', run: () => splitLeaf(focus, 'row', { k: 'empty' }) },
     { icon: ic('down'), t: 'Split down', sub: 'Ctrl ⇧ \\', run: () => splitLeaf(focus, 'col', { k: 'empty' }) },
     { icon: `<span style="color:var(--pad)">${ic('pad')}</span>`, t: 'Open Promptpad', sub: 'Alt P', run: () => { full = 'pad'; renderAll(); } },
-    ...(S?.hosts ?? []).map(h => ({ icon: ic('folder'), t: `Files on ${h.name}`, sub: '', run: () => splitLeaf(focus, 'row', { k: 'files', host: h.id }) })),
+    ...(S?.hosts ?? []).map(h => ({ icon: ic('folder'), t: `Files on ${h.name}`, sub: h.local ? 'Alt F' : '', run: () => { fullFiles = h.id; full = 'files'; renderAll(); } })),
     { icon: `<span style="color:var(--hive)">${ic('hive')}</span>`, t: 'Open Hivewire', sub: 'Alt H', run: () => { full = 'hive'; renderAll(); } },
     { icon: ic('server'), t: 'Add SSH host…', sub: '', run: addHost },
     { icon: ic('sliders'), t: 'Settings', sub: '', run: settings },
@@ -1260,7 +1259,7 @@ document.addEventListener('click', async e => {
 const isAppKey = (e: KeyboardEvent) =>
   (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'k') ||
   (e.ctrlKey && (e.key === '\\' || e.key === '|' || e.code === 'Backslash')) ||
-  (e.altKey && !e.ctrlKey && (e.code === 'KeyP' || e.code === 'KeyH'));
+  (e.altKey && !e.ctrlKey && (e.code === 'KeyP' || e.code === 'KeyH' || e.code === 'KeyF'));
 setAppKeys(e => e.type === 'keydown' && isAppKey(e));
 document.addEventListener('keydown', e => {
   if (isAppKey(e)) {
@@ -1268,6 +1267,7 @@ document.addEventListener('keydown', e => {
     if (e.key.toLowerCase() === 'k') return palette();
     if (e.code === 'KeyP') { full = full === 'pad' ? null : 'pad'; return renderAll(); }
     if (e.code === 'KeyH') { full = full === 'hive' ? null : 'hive'; return renderAll(); }
+    if (e.code === 'KeyF') { full = full === 'files' ? null : 'files'; return renderAll(); }
     return splitLeaf(focus, e.shiftKey ? 'col' : 'row', { k: 'empty' });
   }
   if (e.key === 'Escape') {

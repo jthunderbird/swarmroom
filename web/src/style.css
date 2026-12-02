@@ -488,3 +488,13 @@ select.hivehost{margin-left:8px;background:var(--panel);border:1px solid var(--b
 .rcpill.can:hover{color:var(--text);border-color:var(--accent-ring);background:var(--accent-bg)}
 .uspend{display:flex;gap:10px;margin:3px 0 0 21px;font:500 10.5px/14px Inter,sans-serif;color:var(--muted);flex-wrap:wrap}
 .uspend i{font-style:normal;color:var(--faint)}
+
+/* the top bar is the search */
+#topbar .crumb{flex:0 1 auto;max-width:34%;overflow:hidden;white-space:nowrap}
+#topbar .crumb span{overflow:hidden;text-overflow:ellipsis}
+.topsearch{flex:1 1 360px;max-width:640px;margin:0 auto;min-width:0;display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--border);color:var(--faint);background:var(--panel);text-align:left;white-space:nowrap}
+.topsearch:hover{border-color:var(--border2);color:var(--muted)}
+.topsearch span{flex:1;overflow:hidden;text-overflow:ellipsis}
+.topsearch kbd{flex:none}
+.ctx{margin-left:auto;font:600 9.5px/14px Inter,sans-serif;padding:0 6px;border-radius:99px;border:1px solid currentColor;white-space:nowrap;flex:none}
+.ctx.ok{color:var(--ok)}.ctx.warn{color:var(--warn)}.ctx.bad{color:var(--bad)}
