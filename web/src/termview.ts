@@ -66,6 +66,7 @@ export class TermView {
   onFirstData: () => void = () => {};
   private gotData = false;
   private touched = 0; // last mouse or key use of this view
+  private following = false; // showing another view's size instead of fitting the pane
 
   constructor(public id: string) {
     this.el = document.createElement('div');
@@ -112,7 +113,7 @@ export class TermView {
       this.touched = Date.now();
       setTimeout(() => { if (this.term.hasSelection()) copyText(this.term.getSelection()); });
     }, true);
-    this.el.addEventListener('keydown', () => { this.touched = Date.now(); }, true);
+    this.el.addEventListener('keydown', () => { this.touched = Date.now(); if (this.following) { this.following = false; this.resize(); } }, true);
     // Right-click over a selection copies it instead of opening the browser's menu (which
     // would clear the selection).
     this.el.addEventListener('contextmenu', e => {
@@ -124,7 +125,7 @@ export class TermView {
     this.term.onBinary(d => this.send(Uint8Array.from(d, c => c.charCodeAt(0))));
     // xterm must be opened on an element that is in the page and has a size; opened while
     // detached or hidden it never draws. So wait for that (the observer fires when it happens).
-    this.ro = new ResizeObserver(() => { if (this.opened) this.resize(); else this.tryOpen(); });
+    this.ro = new ResizeObserver(() => { if (!this.opened) this.tryOpen(); else if (!this.following || Date.now() - this.touched < 10000) { this.following = false; this.resize(); } });
     this.ro.observe(this.el);
     this.connect();
     requestAnimationFrame(() => this.tryOpen());
@@ -142,10 +143,20 @@ export class TermView {
 
   private send(b: Uint8Array) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(b); }
 
-  private resize() {
+  /** Fit to the pane and tell the terminal. `claim` makes this view the one that sets the size. */
+  private resize(claim = true) {
     if (!this.el.isConnected || this.el.clientWidth < 20 || this.el.clientHeight < 20) return;
     try { this.fit.fit(); } catch { return; }
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'resize', cols: this.term.cols, rows: this.term.rows }));
+    if (claim && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'resize', cols: this.term.cols, rows: this.term.rows }));
+  }
+
+  /** Another view changed the terminal's size: show that grid, clipped, rather than a mismatched one. */
+  private follow(cols: number, rows: number) {
+    if (!this.opened || (cols === this.term.cols && rows === this.term.rows)) return;
+    // A view in use keeps its size (its next keystroke takes the size back).
+    if (Date.now() - this.touched < 3000) { this.resize(); return; }
+    this.following = true;
+    this.term.resize(cols, rows);
   }
 
   private connect() {
@@ -158,6 +169,10 @@ export class TermView {
     let first = true;
     ws.onopen = () => { this.retry = 0; if (this.opened) this.resize(); };
     ws.onmessage = ev => {
+      if (typeof ev.data === 'string') {
+        try { const m = JSON.parse(ev.data); if (m.type === 'size') this.follow(m.cols, m.rows); } catch { /* ignore */ }
+        return;
+      }
       if (first) { this.term.reset(); first = false; }
       this.term.write(new Uint8Array(ev.data as ArrayBuffer));
       if (!this.gotData) { this.gotData = true; this.onFirstData(); }

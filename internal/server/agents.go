@@ -443,6 +443,21 @@ func (s *Server) newHeldTerm(w http.ResponseWriter, h hosts.Host, kind, cwd, ses
 	writeJSON(w, t)
 }
 
+// reportOnly reports whether data is only terminal reports a viewer sends on its own (mouse
+// movement and clicks, focus in/out) and not something the person typed. Those must not make a
+// viewer take over the terminal's size: a program with mouse tracking on gets a report for every
+// pointer move, and two viewers would fight over the size and redraw each time.
+func reportOnly(data []byte) bool {
+	if len(data) < 3 || data[0] != 0x1b || data[1] != '[' {
+		return false
+	}
+	switch data[2] {
+	case 'I', 'O', 'M', '<': // focus in/out, X10 mouse, SGR mouse
+		return true
+	}
+	return false
+}
+
 // wsHeld bridges a browser websocket to a terminal in an agent. The agent sends the current
 // screen first, so a reload or another device sees exactly what is there.
 func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string) {
@@ -489,7 +504,9 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 				return
 			}
 			if typ == websocket.MessageBinary {
-				claim()
+				if !reportOnly(data) {
+					claim()
+				}
 				_, _ = st.Write(data)
 				continue
 			}
@@ -504,7 +521,9 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 					cols, rows, sizedAt = m.Cols, m.Rows, time.Now()
 					_ = c.Resize(aid, m.Cols, m.Rows)
 				case "input":
-					claim()
+					if !reportOnly([]byte(m.Data)) {
+						claim()
+					}
 					_, _ = st.Write([]byte(m.Data))
 				}
 			}
@@ -513,6 +532,31 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 	go func() {
 		<-ctx.Done()
 		st.Close()
+	}()
+	// Tell the viewer the terminal's real size when another viewer changes it, so it can show
+	// the same grid instead of drawing a screen made for other dimensions (that is what garbles).
+	go func() {
+		t := time.NewTicker(1500 * time.Millisecond)
+		defer t.Stop()
+		lastC, lastR := 0, 0
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			list, err := c.List()
+			if err != nil {
+				continue
+			}
+			for _, i := range list {
+				if i.ID == aid && i.Alive && (i.Cols != lastC || i.Rows != lastR) {
+					lastC, lastR = i.Cols, i.Rows
+					msg, _ := json.Marshal(map[string]any{"type": "size", "cols": i.Cols, "rows": i.Rows})
+					_ = ws.Write(ctx, websocket.MessageText, msg)
+				}
+			}
+		}
 	}()
 	b := make([]byte, 64<<10)
 	for {

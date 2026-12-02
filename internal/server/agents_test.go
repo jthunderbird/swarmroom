@@ -57,3 +57,11 @@ func TestShouldUpgrade(t *testing.T) {
 		}
 	}
 }
+
+func TestReportOnly(t *testing.T) {
+	for in, want := range map[string]bool{"a": false, "\r": false, "\x1b[A": false, "\x1b[<0;10;5M": true, "\x1b[<35;10;5m": true, "\x1b[I": true, "\x1b[O": true, "\x1b[M abc": true, "\x1b[200~x": false} {
+		if got := reportOnly([]byte(in)); got != want {
+			t.Errorf("reportOnly(%q) = %v, want %v", in, got, want)
+		}
+	}
+}

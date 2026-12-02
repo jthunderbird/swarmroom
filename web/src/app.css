@@ -1,6 +1,6 @@
 /* Additions on top of the mockup styles (style.css) for the real app. */
 .pbody{background:var(--term)}
-.xt{position:absolute;inset:0;padding:6px 0 0 10px;background:var(--term)}
+.xt{position:absolute;inset:0;overflow:hidden;padding:6px 0 0 10px;background:var(--term)}
 .xt .xterm{height:100%}
 .xt .xterm-viewport{background:transparent!important}
 .xt .xterm-viewport::-webkit-scrollbar{width:8px}.xt .xterm-viewport::-webkit-scrollbar-thumb{background:var(--border2);border-radius:8px}
