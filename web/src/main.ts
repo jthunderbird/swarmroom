@@ -3,6 +3,7 @@ import './style.css';
 import './app.css';
 import { ic } from './icons';
 import { logo } from './logos';
+import { FileBrowser } from './files';
 import { api, type HostState, type Session, type State, type TermInfo } from './api';
 import { TermView, setAppKeys } from './termview';
 
@@ -12,6 +13,7 @@ type View =
   | { k: 'term'; id: string; host?: string; cwd?: string }
   | { k: 'pad' }
   | { k: 'hive'; host?: string; id?: string }
+  | { k: 'files'; host: string; path?: string }
   | { k: 'empty'; from?: { host: string; id: string } };
 // A pane (leaf) holds one or more tabs; v is the tab shown. Each tab keeps its own body (terminal,
 // page) while another tab is shown, so switching tabs is instant and nothing reloads.
@@ -299,6 +301,7 @@ function hostHead(h: HostState) {
     ${warn ? `<span class="badge loggedout" style="margin-left:4px">${warn}</span>` : ''}
     ${login}
     <span class="lat ${ok || !h.polled ? '' : 'bad'}">${lat}</span>
+    <button class="iconbtn add" data-act="files" data-host="${esc(h.id)}" title="Browse files on ${esc(h.name)}">${ic('folder', 'xs')}</button>
     <button class="iconbtn add" data-act="newsession" data-host="${esc(h.id)}" title="New session on ${esc(h.name)}">${ic('plus', 'xs')}</button>
     <button class="iconbtn add" data-act="hmenu" data-id="${esc(h.id)}" title="Host actions">${ic('more', 'xs')}</button></div>`;
 }
@@ -343,6 +346,7 @@ function renderSide() {
         <span class="glyph">${ic('pad', 'lg')}</span><span class="t"><b>Promptpad</b><small>${S?.pad.version ? 'your unsent prompts · ' + esc(S.pad.version) : esc(S?.pad.error || '')}</small></span><kbd>Alt P</kbd></button>
       <button class="appbtn hive ${full === 'hive' ? 'on' : ''}" data-act="full" data-app="hive">
         <span class="glyph">${ic('hive', 'lg')}</span><span class="t"><b>Hivewire</b><small>${hw?.running ? '<span class="livedot"></span>live subagents' : '<span class="livedot off"></span>off'}</small></span><kbd>Alt H</kbd></button>
+    <button class="appbtn files" data-act="files" data-host="local" title="Browse and transfer files on this computer"><span class="glyph">${ic('folder', 'lg')}</span><span class="t"><b>Files</b><small>this computer</small></span></button>
     </div>
     <button class="search" data-act="palette">${ic('search', 'sm')}<span>Search sessions, run command…</span><kbd>Ctrl ⇧ K</kbd></button>
     <div class="scroll">
@@ -392,6 +396,7 @@ function bodyKey(v: View): string {
     }
     case 'term': return `t|${v.id}|${termOf(v.id) ? 'ok' : S ? 'gone' : 'loading'}`;
     case 'pad': return 'pad';
+    case 'files': return `f|${v.host}`;
     case 'hive': return `h|${v.host ?? ''}|${v.id ?? ''}`;
     case 'empty': return `e|${v.from?.host ?? ''}|${v.from?.id ?? ''}|${allSessions().map(s => s.id + s.ui).join(',')}`;
   }
@@ -575,6 +580,9 @@ function makeBody(l: Leaf, key: string): Body {
     } else if (S) {
       el.innerHTML = card('Terminal closed', 'This terminal no longer exists.', `<button class="btn primary" data-act="close" data-leaf="${l.id}">Close it</button>`);
     } else el.innerHTML = '<div class="loadingterm"><span class="spinner"></span></div>';
+  } else if (v.k === 'files') {
+    const fv = v;
+    new FileBrowser(el, { host: fv.host, hostName: hostOf(fv.host)?.name ?? fv.host, path: fv.path, onPath: p => { if (fv.path !== p) { fv.path = p; save(); } }, toast });
   } else if (v.k === 'pad') {
     el.append(iframe(padSrc()));
   } else if (v.k === 'hive') {
@@ -595,6 +603,7 @@ function emptyHTML(l: Leaf) {
       ${from ? `<button data-act="fill" data-k="hive" data-host="${esc(from.host)}" data-id="${esc(from.id)}" data-leaf="${l.id}"><span style="color:var(--hive)">${ic('hive')}</span><b>Hivewire · this session</b><small>${esc(from.name)}</small></button>`
       : `<button data-act="fill" data-k="hive" data-leaf="${l.id}"><span style="color:var(--hive)">${ic('hive')}</span><b>Hivewire</b><small>All live subagents</small></button>`}
       <button data-act="fill" data-k="pad" data-leaf="${l.id}"><span style="color:var(--pad)">${ic('pad')}</span><b>Promptpad</b><small>Your unsent prompts</small></button>
+      <button data-act="fill" data-k="files" data-host="${esc(from?.host ?? 'local')}" data-leaf="${l.id}">${ic('folder')}<b>Files</b><small>${esc(hostOf(from?.host ?? 'local')?.name ?? 'This computer')}</small></button>
       <button data-act="fill" data-k="term" data-leaf="${l.id}">${ic('term')}<b>Terminal</b><small>${from ? `On ${esc(hostOf(from.host)?.name)} in ${esc(base(from.cwd))}` : 'On this computer'}</small></button>
       <button data-act="newsession">${ic('plus')}<b>New session</b><small>Any host</small></button>
     </div></div></div>`;
@@ -638,6 +647,7 @@ function viewTitle(v: View, l?: Leaf) {
   }
   if (v.k === 'term') { const t = termOf(v.id); return `${ic('term', 'k-term')}<b>${esc(t ? hostOf(t.host)?.name ?? t.host : 'terminal')}</b><span class="sub">${esc(t?.cwd || '')}</span>`; }
   if (v.k === 'pad') return `${ic('pad', 'k-pad')}<b>Promptpad</b>`;
+  if (v.k === 'files') return `${ic('folder', 'k-files')}<b>Files</b><span class="badge host">${esc(hostOf(v.host)?.name ?? v.host)}</span>`;
   if (v.k === 'hive') {
     const s = v.host && v.id ? findSession(v.host, v.id) : null;
     if (s) return `${ic('hive', 'k-hive')}<b>Hivewire</b><span class="sub">· ${esc(s.name)}</span>${isRemote(s.host) ? `<span class="badge host">${esc(hostOf(s.host)?.name ?? '')}</span>` : ''}`;
@@ -650,6 +660,7 @@ function tabLabel(v: View) {
   if (v.k === 'session') { const s = findSession(v.host, v.id); return `${s ? `<span class="sdot ${s.ui}"></span>` : ic('session', 'k-session')}<b>${esc(s?.name ?? v.id)}</b>`; }
   if (v.k === 'term') { const t = termOf(v.id); return `${ic('term', 'k-term')}<b>${esc(t ? hostOf(t.host)?.name ?? t.host : 'terminal')}</b>`; }
   if (v.k === 'pad') return `${ic('pad', 'k-pad')}<b>Promptpad</b>`;
+  if (v.k === 'files') return `${ic('folder', 'k-files')}<b>Files</b><small>${esc(hostOf(v.host)?.name ?? v.host)}</small>`;
   if (v.k === 'hive') return `${ic('hive', 'k-hive')}<b>Hivewire</b>`;
   return `${ic('layout')}<b>New tab</b>`;
 }
@@ -815,6 +826,7 @@ function splitMenu(btn: Element, lid: string) {
     <div class="msep"></div>
     ${sess ? `<button class="mi" data-pact="hive-this"><span style="color:var(--hive)">${ic('hive')}</span>Hivewire · this session</button>` : ''}
     <button class="mi" data-pact="pad"><span style="color:var(--pad)">${ic('pad')}</span>Promptpad</button>
+    <button class="mi" data-pact="files">${ic('folder')}Files on ${esc(hostOf(host)?.name ?? host)}</button>
     <button class="mi" data-pact="term">${ic('term')}New terminal on ${esc(hostOf(host)?.name ?? host)}</button>
     <button class="mi" data-pact="hive">${ic('hive')}Hivewire · all sessions</button>
     ${allSessions().length ? '<div class="mlabel">Sessions</div>' : ''}
@@ -834,6 +846,7 @@ function splitMenu(btn: Element, lid: string) {
     if (a === 'hive-this' && sess) return splitLeaf(lid, splitDir, { k: 'hive', host: sess.host, id: sess.id });
     if (a === 'hive') return splitLeaf(lid, splitDir, { k: 'hive' });
     if (a === 'pad') return splitLeaf(lid, splitDir, { k: 'pad' });
+    if (a === 'files') return splitLeaf(lid, splitDir, { k: 'files', host });
     if (a === 'sess') return splitLeaf(lid, splitDir, { k: 'session', host: b.dataset.host!, id: b.dataset.id! });
     if (a === 'term') {
       const t = await openShell(host, sess?.cwd);
@@ -1068,6 +1081,7 @@ function palette() {
     { icon: ic('right'), t: 'Split right', sub: 'Ctrl \\', run: () => splitLeaf(focus, 'row', { k: 'empty' }) },
     { icon: ic('down'), t: 'Split down', sub: 'Ctrl ⇧ \\', run: () => splitLeaf(focus, 'col', { k: 'empty' }) },
     { icon: `<span style="color:var(--pad)">${ic('pad')}</span>`, t: 'Open Promptpad', sub: 'Alt P', run: () => { full = 'pad'; renderAll(); } },
+    ...(S?.hosts ?? []).map(h => ({ icon: ic('folder'), t: `Files on ${h.name}`, sub: '', run: () => splitLeaf(focus, 'row', { k: 'files', host: h.id }) })),
     { icon: `<span style="color:var(--hive)">${ic('hive')}</span>`, t: 'Open Hivewire', sub: 'Alt H', run: () => { full = 'hive'; renderAll(); } },
     { icon: ic('server'), t: 'Add SSH host…', sub: '', run: addHost },
     { icon: ic('sliders'), t: 'Settings', sub: '', run: settings },
@@ -1155,6 +1169,7 @@ document.addEventListener('click', async e => {
       if (ex) { focus = ex.id; renderAll(); } else splitLeaf(focus, 'row', v);
       break;
     }
+    case 'files': splitLeaf(focus, 'row', { k: 'files', host: host || 'local' }); break;
     case 'padside': { const ex = leaves().find(l => l.v.k === 'pad'); if (ex) { focus = ex.id; renderAll(); } else splitLeaf(focus, 'row', { k: 'pad' }); break; }
     case 'fill': {
       const l = findLeaf(t.dataset.leaf!)!;
@@ -1166,6 +1181,7 @@ document.addEventListener('click', async e => {
         if (!tt) return;
         l.v = { k: 'term', id: tt.id };
       } else if (k === 'pad') l.v = { k: 'pad' };
+      else if (k === 'files') l.v = { k: 'files', host: host || 'local' };
       else l.v = host && id ? { k: 'hive', host, id } : { k: 'hive' };
       focus = l.id; renderAll(); focusBody(l.id); break;
     }
