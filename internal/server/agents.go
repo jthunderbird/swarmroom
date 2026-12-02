@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -40,6 +41,9 @@ type agentConn struct {
 	err     error
 	tried   time.Time
 	version string
+	// live is c, readable without waiting for a dial in progress (which can take a while
+	// on a slow host)
+	live atomic.Pointer[agent.Client]
 }
 
 type agentConns struct {
@@ -80,6 +84,7 @@ func (s *Server) agentFor(h hosts.Host) (*agent.Client, error) {
 	t0 := time.Now()
 	c, ver, err := connectAgent(h)
 	slot.c, slot.err, slot.version = c, err, ver
+	slot.live.Store(c)
 	if err != nil {
 		log.Printf("agent on %s: %v", h.ID, err)
 		return nil, err
@@ -90,11 +95,8 @@ func (s *Server) agentFor(h hosts.Host) (*agent.Client, error) {
 
 // connectedAgent returns a host's agent only if it is already connected.
 func (s *Server) connectedAgent(id string) *agent.Client {
-	slot := s.agentSlot(id)
-	slot.mu.Lock()
-	defer slot.mu.Unlock()
-	if slot.c != nil && !slot.c.Closed() {
-		return slot.c
+	if c := s.agentSlot(id).live.Load(); c != nil && !c.Closed() {
+		return c
 	}
 	return nil
 }
@@ -108,6 +110,7 @@ func (s *Server) forgetAgent(id string) {
 		slot.c.Close()
 	}
 	slot.c, slot.err = nil, nil
+	slot.live.Store(nil)
 }
 
 // connectAgent connects to h's agent, starting it and bringing it to this build's version.
@@ -270,7 +273,7 @@ func splitAgentID(id string) (host, aid string, ok bool) {
 }
 
 func toTermInfo(host string, i agent.Info) term.Info {
-	t := term.Info{ID: agentTermID(host, i.ID), Host: host, Kind: i.Meta["kind"], Session: i.Meta["session"], Title: i.Meta["name"], Cwd: i.Meta["cwd"], Alive: i.Alive, Started: i.Started, Viewers: i.Viewers, Orphan: i.Orphan}
+	t := term.Info{ID: agentTermID(host, i.ID), Host: host, Kind: i.Meta["kind"], Session: i.Meta["session"], Title: i.Meta["name"], Cwd: i.Meta["cwd"], Alive: i.Alive, Started: i.Started, Viewers: i.Viewers, Orphan: i.Orphan, PID: i.PID}
 	if t.Kind == "" {
 		t.Kind = "shell"
 	}

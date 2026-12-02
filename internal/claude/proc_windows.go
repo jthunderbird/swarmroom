@@ -8,7 +8,7 @@ import (
 
 // endProcess ends a local process. Windows has no SIGTERM for console programs, so it is
 // terminated; Claude Code writes the conversation as it goes, so nothing is lost.
-func endProcess(ctx context.Context, pid int) error {
+func endProcess(ctx context.Context, pid int, _ time.Duration) error {
 	p, err := os.FindProcess(pid)
 	if err != nil {
 		return nil // already gone

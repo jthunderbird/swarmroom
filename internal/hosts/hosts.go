@@ -47,7 +47,7 @@ func (h Host) Local() bool { return h.SSH == "" }
 // RemotePath is remotePath for other packages.
 const RemotePath = remotePath
 
-const remotePath = `PATH="$HOME/.local/bin:$HOME/.claude/local:$HOME/bin:/usr/local/bin:$PATH"; export PATH; `
+const remotePath = `PATH="$HOME/.local/bin:$HOME/.claude/local:$HOME/bin:/usr/local/bin:$PATH:$HOME/.opencode/bin:$HOME/.bun/bin"; export PATH; `
 
 // Quote returns s as one single-quoted POSIX shell word.
 func Quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

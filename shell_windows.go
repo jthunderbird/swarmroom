@@ -10,6 +10,7 @@ import (
 
 	"fyne.io/systray"
 
+	"github.com/jthunderbird/swarmroom/internal/agent"
 	"github.com/jthunderbird/swarmroom/internal/config"
 )
 
@@ -39,6 +40,7 @@ func runShell(a *app) {
 		browser := systray.AddMenuItem("Open in browser", a.url)
 		systray.AddSeparator()
 		quit := systray.AddMenuItem("Quit", "Stop swarmroom (sessions keep running)")
+		quitAll := systray.AddMenuItem("Quit and end sessions", "Stop swarmroom and end every session and terminal its agent holds")
 		go func() {
 			for {
 				select {
@@ -47,6 +49,12 @@ func runShell(a *app) {
 				case <-browser.ClickedCh:
 					openBrowser(a.url)
 				case <-quit.ClickedCh:
+					systray.Quit()
+					return
+				case <-quitAll.ClickedCh:
+					if err := agent.Stop(); err != nil {
+						log.Printf("agent stop: %v", err)
+					}
 					systray.Quit()
 					return
 				}

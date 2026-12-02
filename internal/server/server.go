@@ -21,6 +21,7 @@ import (
 
 	"github.com/jthunderbird/swarmroom/internal/claude"
 	"github.com/jthunderbird/swarmroom/internal/config"
+	"github.com/jthunderbird/swarmroom/internal/harness"
 	"github.com/jthunderbird/swarmroom/internal/hive"
 	"github.com/jthunderbird/swarmroom/internal/hosts"
 	"github.com/jthunderbird/swarmroom/internal/pad"
@@ -40,11 +41,14 @@ type Server struct {
 	hive  *hive.Hive
 	pad   *pad.Pad
 	ag    agentConns
+	hp    hiveProxies
 
 	mu        sync.Mutex
 	snaps     map[string]claude.Snapshot
 	titlesAt  map[string]time.Time
 	takeovers map[string]bool // host|sessionId being taken over
+	harn      map[string]harness.Result
+	ocAt      map[string]time.Time // last OpenCode session list per host
 	kick      chan struct{}
 	uiMu      sync.Mutex
 	pwMu      sync.Mutex
@@ -66,7 +70,7 @@ func (s *Server) allHosts() []hosts.Host {
 
 // New builds a server and starts polling hosts.
 func New(cfg *config.Store, h *hive.Hive, p *pad.Pad) *Server {
-	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, takeovers: map[string]bool{}, passwords: map[string]string{}, kick: make(chan struct{}, 1)}
+	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, harn: map[string]harness.Result{}, ocAt: map[string]time.Time{}, takeovers: map[string]bool{}, passwords: map[string]string{}, kick: make(chan struct{}, 1)}
 	go s.pollLoop()
 	return s
 }
@@ -100,6 +104,10 @@ func (s *Server) pollLoop() {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				snap := claude.Probe(ctx, h, titles, prev, s.agentScript(h))
 				cancel()
+				if snap.Reachable {
+					snap.Sessions = append(snap.Sessions, s.probeHarnesses(h)...)
+					claude.SortSessions(snap.Sessions)
+				}
 				s.mu.Lock()
 				if titles && snap.Reachable {
 					s.titlesAt[h.ID] = time.Now()
@@ -163,6 +171,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/ui", s.getUI)
 	mux.HandleFunc("PUT /api/ui", s.putUI)
 	mux.Handle("/hivewire/", http.StripPrefix("/hivewire", s.hive))
+	mux.HandleFunc("/hivewire-at/", s.remoteHive)
 	mux.Handle("/promptpad/", http.StripPrefix("/promptpad", s.pad))
 	sub, _ := fs.Sub(dist, "dist")
 	files := http.FileServerFS(sub)
@@ -218,6 +227,8 @@ type hostState struct {
 	Local      bool   `json:"local"`
 	claude.Snapshot
 	Polled bool `json:"polled"`
+	// Agent is true when swarmroom's agent there is connected (remote hivewire needs it).
+	Agent bool `json:"agent"`
 }
 
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
@@ -233,6 +244,13 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 			ss := append([]claude.Session(nil), snap.Sessions...)
 			for i := range ss {
 				ss[i].Held = m[ss[i].PID]
+				if ss[i].Held == "" && ss[i].Harness != "" && m[ss[i].PPID] != "" {
+					// the agent started a wrapper (a node launcher) that runs the harness: name
+					// the session after the agent's process, as the start and takeover replies did
+					ss[i].Held = m[ss[i].PPID]
+					ss[i].ID = harness.ID(ss[i].Harness, ss[i].PPID)
+					ss[i].SessionID = ss[i].ID
+				}
 			}
 			snap.Sessions = ss
 		}
@@ -240,7 +258,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		h.Password = "" // never sent to the browser
 		low := strings.ToLower(snap.Error)
 		needs := !snap.Reachable && ok && (strings.Contains(low, "permission denied") || strings.Contains(low, "authentication"))
-		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok})
+		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok, Agent: s.connectedAgent(h.ID) != nil})
 	}
 	s.mu.Unlock()
 	terms := append(s.terms.List(), aterms...)
@@ -264,6 +282,8 @@ func decode(r *http.Request, v any) error {
 func (s *Server) newSession(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Host string `json:"host"`
+		// Harness is "" or "claude" for Claude Code, else codex, opencode or omp.
+		Harness string `json:"harness"`
 		claude.NewSession
 	}
 	if err := decode(r, &req); err != nil {
@@ -273,6 +293,10 @@ func (s *Server) newSession(w http.ResponseWriter, r *http.Request) {
 	h, ok := s.host(req.Host)
 	if !ok {
 		fail(w, 404, errors.New("unknown host"))
+		return
+	}
+	if req.Harness != "" && req.Harness != "claude" {
+		s.newHarnessSession(w, h, req.Harness, req.NewSession)
 		return
 	}
 	if !agentsOff() {
@@ -349,7 +373,7 @@ func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	var sess *claude.Session
 	for _, x := range s.snaps[h.ID].Sessions {
-		if x.SessionID == req.SessionID {
+		if x.SessionID == req.SessionID || x.ID == req.SessionID {
 			x := x
 			sess = &x
 		}
@@ -374,6 +398,10 @@ func (s *Server) takeOver(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
+	if sess.Harness != "" {
+		s.takeOverHarness(ctx, w, h, *sess)
+		return
+	}
 	if sess.Kind != "background" && !agentsOff() {
 		if _, err := s.agentFor(h); err == nil {
 			t0 := time.Now()

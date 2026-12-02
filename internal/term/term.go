@@ -27,6 +27,7 @@ type Info struct {
 	Started time.Time `json:"started"`
 	Viewers int       `json:"viewers"`
 	Orphan  bool      `json:"orphan,omitempty"` // agent: still running, but its terminal is gone
+	PID     int       `json:"pid,omitempty"`    // agent: the program's process id
 }
 
 // Term is one running program.

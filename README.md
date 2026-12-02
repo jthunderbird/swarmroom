@@ -1,6 +1,6 @@
 # swarmroom
 
-One window for all of your Claude Code sessions, on this computer and over SSH. You get real terminals and split panes. [promptpad](https://github.com/jthunderbird/promptpad) is there for the prompts you haven't sent yet, and [hivewire](https://github.com/jthunderbird/hivewire) for watching every subagent live. Both are built in: swarmroom is a single executable with nothing else to install.
+One window for all of your Claude Code sessions (and Codex, OpenCode and omp ones), on this computer and over SSH. You get real terminals and split panes. [promptpad](https://github.com/jthunderbird/promptpad) is there for the prompts you haven't sent yet, and [hivewire](https://github.com/jthunderbird/hivewire) for watching every subagent live. Both are built in: swarmroom is a single executable with nothing else to install.
 
 swarmroom doesn't replace Claude Code. It drives the `claude` CLI you already use, so sessions behave exactly as they do in a terminal. Sessions and terminals run inside **swarmroom's agent** on each host, a small tmux-like holder built into swarmroom. They keep running when you close swarmroom, reload the page or lose the network, and you come back to exactly the screen you left.
 
@@ -13,9 +13,10 @@ swarmroom doesn't replace Claude Code. It drives the `claude` CLI you already us
 - **Progress, not blank panes.** Starting, taking over or attaching a session shows what it's doing and how long it has taken.
 - **Terminals** on any host, opened beside a session in the session's own folder.
 - **New sessions.** Pick a host, folder, model, permission mode and first prompt. The session runs on that host, in its agent, and its pane shows it at once. Remote Control is **on by default** (you can change that in Settings), and each session can opt out.
+- **Codex, OpenCode and omp too.** The New session dialog has an agent picker. Running Codex, OpenCode and omp sessions show in the sidebar with a label, and one started in another terminal is moved into swarmroom when you open it, like a Claude session: swarmroom ends it there and resumes the same conversation in its agent (`codex resume`, `opencode -s`, `omp -r`). Remote Control is Claude only.
 - **Promptpad, built in.** It's at the top left (Alt+P). Open it full screen, or as a pane next to your sessions. It follows swarmroom's light or dark theme. Its workspace is a real file that swarmroom keeps, along with its settings and GitHub sign-in, so it's loaded and ready on every device. GitHub sign-in goes through swarmroom, because GitHub refuses that request from a browser.
 - **Copy and paste in terminals:** Ctrl+V pastes. Ctrl+C copies when text is selected, and otherwise interrupts as usual.
-- **Hivewire, built in.** It runs as soon as swarmroom starts and sits right under Promptpad (Alt+H). Open it full screen, or as a pane that shows only the subagents of the session you're in.
+- **Hivewire, built in.** It runs as soon as swarmroom starts and sits right under Promptpad (Alt+H). Open it full screen, or as a pane that shows only the subagents of the session you're in. A remote host's subagents show too: pick the host at the top of the hivewire pane. Each host's agent runs hivewire there, over the same SSH connection.
 - **Remote hosts over SSH** use your normal OpenSSH setup (`~/.ssh/config`, keys, agent), the same as VS Code Remote-SSH. On first connect swarmroom copies its agent to `~/.swarmroom/bin/` on the host (Linux x86-64 and ARM64; it's built into every release, so swarmroom on Windows can do this too). There's nothing for you to install, and no tmux. The host only needs `claude` on its PATH. One SSH connection per host carries every terminal. If the host wants a password, swarmroom asks for it once. Then it can install its own key on the host (recommended, and the password is not kept), remember the password, or use it only until swarmroom restarts.
 - **Phone friendly.** Below 768 px the sidebar becomes a drawer, and splits still work.
 
@@ -23,7 +24,7 @@ swarmroom doesn't replace Claude Code. It drives the `claude` CLI you already us
 
 Download the binary for your platform from [Releases](https://github.com/jthunderbird/swarmroom/releases).
 
-- **Windows:** double-click `swarmroom-windows-amd64.exe`. swarmroom runs in the system tray (Open, Open in browser, Quit) and opens its window. There's no console window. Errors pop up in a message box and are logged to `%AppData%\swarmroom\swarmroom.log`.
+- **Windows:** double-click `swarmroom-windows-amd64.exe`. swarmroom runs in the system tray (Open, Open in browser, Quit, Quit and end sessions) and opens its window. There's no console window. Errors pop up in a message box and are logged to `%AppData%\swarmroom\swarmroom.log`.
 - **Linux and macOS:** run `./swarmroom-linux-amd64` in a terminal. It keeps running until you press Ctrl+C.
 
 swarmroom listens on **all network interfaces on port 7878**, so you can open `http://<that machine>:7878/` from any other device. If 7878 is taken, it uses the next free port and logs which one. This happens when another swarmroom is running, or when an editor like VS Code Remote-SSH forwards that port.
@@ -54,7 +55,7 @@ swarmroom stores nothing about the sessions themselves: Claude Code owns them, a
 | `promptpad/files/` | promptpad's workspace files (`workspace.ppad` and any you open or save) |
 | `promptpad/kv.json` | promptpad's settings, GitHub sign-in and sync state |
 
-Each host's agent keeps its socket, log and a list of what it holds in `~/.swarmroom/` (and its binaries in `~/.swarmroom/bin/` on remote hosts).
+Each host's agent keeps its socket, log and a list of what it holds in `~/.swarmroom/` (`%LOCALAPPDATA%\swarmroom` on Windows), and its binaries in `bin/` there on remote hosts and on Windows.
 
 Which workspace is open, and the light or dark theme, are per browser.
 
@@ -70,12 +71,13 @@ Which workspace is open, and the light or dark theme, are per browser.
 | Open a session started elsewhere | End that process (SIGTERM), then `claude --resume <session id> [--remote-control …]` in the agent. A session dropped to a shell (its session file says `shell`) is not mid-turn and is taken over right away |
 | New session | `claude --session-id <new id> --name … [--remote-control …] -- "<prompt>"` in the agent |
 | Stop, respawn, remove | `claude stop`, `claude respawn`, `claude rm` |
+| Codex, OpenCode and omp sessions | Processes named `codex`, `opencode` or `omp` that have a terminal (Linux `/proc`, through the host's agent). Each is matched to its conversation by its own resume arguments, or else the newest session in its folder written since it started: `~/.codex/sessions/`, `opencode session list`, `~/.omp/agent/sessions/`. They report no status, so a transcript written in the last few seconds means working. Taking one over ends it (SIGTERM, then SIGKILL after 10 s; OpenCode ignores SIGTERM) and resumes it in the agent |
 | Remote hosts | `ssh host ~/.swarmroom/bin/<version>/swarmroom-agent agent stdio`: one connection per host carries the terminals and the status polls. An older agent is upgraded in place when swarmroom connects, and the programs it holds keep running |
-| The agent | One per user per host, on a unix socket. It owns each pseudo-terminal and keeps a terminal emulator for each, so a new viewer gets the current screen, not a replay. Unix only so far; on Windows, terminals run inside swarmroom |
-| Hivewire | [`github.com/jthunderbird/hivewire/service`](https://github.com/jthunderbird/hivewire), compiled in and served at `/hivewire/` |
+| The agent | One per user per host, on a unix socket (AF_UNIX on Windows too). It owns each pseudo-terminal (ConPTY on Windows) and keeps a terminal emulator for each, so a new viewer gets the current screen, not a replay. On Windows it runs from a copy in `%LOCALAPPDATA%\swarmroom\bin\`, so swarmroom.exe can still be replaced. Windows can't replace a running program in place, so an agent there that holds sessions keeps its version and is upgraded once it holds none |
+| Hivewire | [`github.com/jthunderbird/hivewire/service`](https://github.com/jthunderbird/hivewire), compiled in and served at `/hivewire/`; a remote host's at `/hivewire-at/<host>/`, from its agent |
 | Promptpad | The latest promptpad release's single-file web build, compiled in and served at `/promptpad/` |
 
-Terminals live in the agent, not in swarmroom or the browser, so a restart, a reload or a second device picks up where you left off. On Windows (until the agent comes there) they live in the swarmroom process.
+Terminals live in the agent, not in swarmroom or the browser, so a restart, a reload or a second device picks up where you left off.
 
 ## Build from source
 
@@ -93,8 +95,7 @@ Every push to `main` builds Linux, Windows and macOS binaries and publishes a re
 ## Not done yet
 
 - Login page.
-- Hivewire shows agents from this computer only. The agent can already serve hivewire on remote hosts; the UI for it is next.
-- The agent on Windows (sessions on Windows itself then survive swarmroom closing too), and other harnesses (Codex, OpenCode, omp).
+- Codex, OpenCode and omp sessions on Windows itself aren't listed (finding them reads Linux `/proc`); new ones can still be started there. On macOS hosts they aren't listed either, and no agent is bundled for remote macOS hosts.
 - There's no "send this promptpad block to that session" button yet. Copy the prompt in promptpad and paste it into the session.
 - Remote Control can't be switched on or off for a session that's already running. In that session, type `/remote-control` instead.
 - Android app: later, as a thin client of the same web UI.

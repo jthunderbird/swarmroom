@@ -60,6 +60,7 @@ function switchTo(key: string) {
   stash(); load(key); renderAll(); focusBody(focus);
 }
 let full: 'pad' | 'hive' | null = null;
+let fullHive = ''; // host shown in the full-screen hivewire
 let theme: 'dark' | 'light' = (ls.get('swarmroom.theme') as 'dark' | 'light') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 const closedHosts = new Set<string>(JSON.parse(ls.get('swarmroom.closedHosts') || '[]'));
 const pending = new Map<string, number>(); // host|id of sessions we just started -> time
@@ -180,8 +181,11 @@ function toast(msg: string, kind: 'ok' | 'err' = 'ok', action?: { label: string;
 const errMsg = (e: unknown) => esc((e as Error)?.message ?? e);
 
 // ================= sidebar =================
+const HARNESS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', omp: 'omp' };
+const agentName = (s?: Session | null) => HARNESS[s?.harness ?? 'claude'];
 function rcState(s: Session) { return !s.rc ? (s.running ? 'off' : 'off') : 'live'; }
 function rcPill(s: Session) {
+  if (s.harness) return `<span class="badge hn" title="${esc(HARNESS[s.harness])} session">${esc(HARNESS[s.harness])}</span>`;
   const st = rcState(s);
   const tip = st === 'live'
     ? 'Remote Control connected: reachable from claude.ai and the Claude app.'
@@ -308,6 +312,22 @@ function iframe(src: string) {
   return f;
 }
 const padSrc = () => 'promptpad/?host=1&theme=' + theme;
+// Hivewire runs on every host: this computer's in swarmroom, a remote host's in its agent.
+const isRemote = (host?: string) => !!host && !!hostOf(host) && !hostOf(host)!.local;
+function hiveSrc(host?: string, sessionId?: string) {
+  const base = isRemote(host) ? `hivewire-at/${encodeURIComponent(host!)}/` : 'hivewire/';
+  return base + (sessionId ? '?session=' + encodeURIComponent(sessionId) : '');
+}
+// hosts whose hivewire can be shown: this computer, and remote hosts with a connected agent
+function hiveHosts(cur?: string) {
+  return (S?.hosts ?? []).filter(h => h.local || h.agent || h.id === cur);
+}
+function hivePicker(cur: string | undefined, leaf?: string) {
+  const hs = hiveHosts(cur);
+  if (hs.length < 2) return '';
+  const sel = cur && isRemote(cur) ? cur : (hs.find(h => h.local)?.id ?? '');
+  return `<select class="hivehost" data-hivehost="${leaf ?? 'full'}" title="Show hivewire on this host">${hs.map(h => `<option value="${esc(h.id)}"${h.id === sel ? ' selected' : ''}>${esc(h.name)}</option>`).join('')}</select>`;
+}
 function syncPadTheme() {
   for (const f of $$<HTMLIFrameElement>('iframe.appframe')) {
     if (f.src.includes('promptpad/')) f.contentWindow?.postMessage({ type: 'promptpad:theme', theme }, '*');
@@ -321,6 +341,19 @@ function syncPadTheme() {
 const takeovers = new Map<string, { state: 'waiting' | 'running' | 'error'; msg?: string }>();
 const wantTake = new Set<string>(); // sessions the user opened this visit (restored layouts never take over by themselves)
 const takeKey = (host: string, sid: string) => host + '|' + sid;
+// A Codex, OpenCode or omp session is named after its process, so resuming it in the agent
+// renames it: move its workspace and panes along.
+function renameSession(host: string, from: string, to: string) {
+  stash();
+  const fk = host + '|' + from, tk = host + '|' + to;
+  if (workspaces[fk] && !workspaces[tk]) { workspaces[tk] = workspaces[fk]; delete workspaces[fk]; }
+  for (const w of Object.values(workspaces)) for (const l of leaves(w.layout)) {
+    if ((l.v.k === 'session' || l.v.k === 'hive') && l.v.host === host && l.v.id === from) l.v.id = to;
+  }
+  if (current === fk) current = tk;
+  load(current);
+  save();
+}
 async function takeOver(s: Session, force = false) {
   const k = takeKey(s.host, s.sessionId);
   if (takeovers.get(k)?.state === 'running') return;
@@ -329,7 +362,8 @@ async function takeOver(s: Session, force = false) {
   refreshPanes();
   try {
     const r = await api.takeOver(s.host, s.sessionId, force);
-    if (r.term) heldHint.set(k, { term: r.term, at: Date.now() });
+    if (r.id && r.id !== s.sessionId && s.harness) renameSession(s.host, s.sessionId, r.id);
+    if (r.term) heldHint.set(takeKey(s.host, r.id && s.harness ? r.id : s.sessionId), { term: r.term, at: Date.now() });
     takeovers.delete(k);
     pending.set(s.host + '|' + s.sessionId, Date.now());
     void r;
@@ -380,7 +414,7 @@ function makeBody(l: Leaf, key: string): Body {
       const ld = loader(el, `Opening ${esc(s?.name ?? 'the session')}…`);
       b.tv = new TermView(ht);
       b.tv.onFirstData = () => ld.done();
-      b.tv.onExit = () => { ld.done(); el.insertAdjacentHTML('beforeend', card('Session ended', 'Claude Code exited in this terminal. The conversation is on disk.', '')); };
+      b.tv.onExit = () => { ld.done(); el.insertAdjacentHTML('beforeend', card('Session ended', `${esc(agentName(s))} exited in this terminal. The conversation is on disk.`, '')); };
       el.prepend(b.tv.el);
       if (focus === l.id) b.tv.focus();
     } else if (mode === 'attach' && s) {
@@ -444,7 +478,7 @@ function makeBody(l: Leaf, key: string): Body {
     el.append(iframe(padSrc()));
   } else if (v.k === 'hive') {
     const s = v.host && v.id ? findSession(v.host, v.id) : null;
-    el.append(iframe('hivewire/' + (s ? '?session=' + encodeURIComponent(s.sessionId) : '')));
+    el.append(iframe(hiveSrc(v.host, s ? s.conversation || (s.harness ? undefined : s.sessionId) : undefined)));
   } else {
     el.innerHTML = emptyHTML(l);
   }
@@ -480,7 +514,7 @@ function gcBodies() {
 function focusBody(id: string) { requestAnimationFrame(() => bodies.get(id)?.tv?.focus()); }
 
 // ================= pane headers =================
-function viewTitle(v: View) {
+function viewTitle(v: View, l?: Leaf) {
   if (v.k === 'session') {
     const s = findSession(v.host, v.id), h = hostOf(v.host);
     if (!s) return `${ic('session', 'k-session')}<b>${esc(v.id)}</b>`;
@@ -488,11 +522,15 @@ function viewTitle(v: View) {
   }
   if (v.k === 'term') { const t = termOf(v.id); return `${ic('term', 'k-term')}<b>${esc(t ? hostOf(t.host)?.name ?? t.host : 'terminal')}</b><span class="sub">${esc(t?.cwd || '')}</span>`; }
   if (v.k === 'pad') return `${ic('pad', 'k-pad')}<b>Promptpad</b>`;
-  if (v.k === 'hive') { const s = v.host && v.id ? findSession(v.host, v.id) : null; return `${ic('hive', 'k-hive')}<b>Hivewire</b><span class="sub">${s ? '· ' + esc(s.name) : '· all sessions'}</span>`; }
+  if (v.k === 'hive') {
+    const s = v.host && v.id ? findSession(v.host, v.id) : null;
+    if (s) return `${ic('hive', 'k-hive')}<b>Hivewire</b><span class="sub">· ${esc(s.name)}</span>${isRemote(s.host) ? `<span class="badge host">${esc(hostOf(s.host)?.name ?? '')}</span>` : ''}`;
+    return `${ic('hive', 'k-hive')}<b>Hivewire</b><span class="sub">· all sessions</span>${hivePicker(v.host, l?.id)}`;
+  }
   return `${ic('layout')}<b>New pane</b>`;
 }
 function headHTML(l: Leaf) {
-  return `<div class="ttl">${viewTitle(l.v)}</div>
+  return `<div class="ttl">${viewTitle(l.v, l)}</div>
     <div class="acts">
       <button class="iconbtn" data-act="split" data-dir="row" data-leaf="${l.id}" title="Split this pane right (Ctrl+\\)">${ic('right', 'sm')}</button>
       <button class="iconbtn" data-act="split" data-dir="col" data-leaf="${l.id}" title="Split this pane down (Ctrl+Shift+\\)">${ic('down', 'sm')}</button>
@@ -531,13 +569,14 @@ function fullEl(app: 'pad' | 'hive') {
   d.innerHTML = `<div class="fullhead">
       <button class="btn ghost sm" data-act="exitfull">${ic('back', 'sm')} Back to layout</button>
       <span style="color:${isPad ? 'var(--pad)' : 'var(--hive)'}">${ic(isPad ? 'pad' : 'hive', 'lg')}</span><b>${isPad ? 'Promptpad' : 'Hivewire'}</b>
-      <span class="hide-narrow" style="color:var(--faint)">${isPad ? 'prompts you have not sent yet' : 'every subagent, live · started with swarmroom'}</span>
+      <span class="hide-narrow" style="color:var(--faint)">${isPad ? 'prompts you have not sent yet' : 'every subagent, live'}</span>${isPad ? '' : hivePicker(fullHive)}
       <span class="sp"></span>
       <button class="btn sm" data-act="pinfull">${ic('right', 'sm')} Open as split pane</button><kbd class="hide-narrow">Esc</kbd></div>`;
   const body = document.createElement('div');
   body.className = 'pbody';
-  frames[app] ??= iframe(isPad ? padSrc() : 'hivewire/');
-  body.append(frames[app]);
+  const fk = isPad ? 'pad' : 'hive|' + (isRemote(fullHive) ? fullHive : '');
+  frames[fk] ??= iframe(isPad ? padSrc() : hiveSrc(fullHive));
+  body.append(frames[fk]);
   d.append(body);
   return d;
 }
@@ -712,18 +751,22 @@ function newSession(prompt = '', hostId?: string) {
   const hostsList = S?.hosts ?? [];
   let host = hostId || (f && hostOf(f.host)?.reachable ? f.host : 'local');
   let rc = S?.settings.remoteControlDefault ?? true;
+  let harness = ls.get('swarmroom.harness') || 'claude';
   const recent = [...new Set(allSessions().filter(s => s.host === host).map(s => s.cwd))].slice(0, 8);
   openVeil(`<div class="modal" role="dialog">
-    <header><h2>New session</h2><p>Starts Claude Code on the host you pick. It runs in swarmroom's agent there, so it keeps running when swarmroom or this page closes.</p></header>
+    <header><h2>New session</h2><p>Starts a coding agent on the host you pick. It runs in swarmroom's agent there, so it keeps running when swarmroom or this page closes.</p></header>
     <div class="mb">
-      <div class="field"><label>Host</label><div class="hostpick">${hostsList.map(h => `<button data-h="${esc(h.id)}" class="${h.id === host ? 'on' : ''}" ${h.reachable && !h.noClaude ? '' : 'disabled'}>${ic(h.local ? 'laptop' : 'server', 'sm')}<b>${esc(h.name)}</b><small>${h.reachable ? (h.noClaude ? 'no claude' : h.local ? 'local' : h.latencyMs + ' ms') : 'offline'}</small></button>`).join('')}</div></div>
+      <div class="field"><label>Agent</label><div class="seg harnesspick">${Object.entries(HARNESS).map(([k, v]) => `<button data-hn="${k}" class="${k === harness ? 'on' : ''}">${esc(v)}</button>`).join('')}</div></div>
+      <div class="field"><label>Host</label><div class="hostpick">${hostsList.map(h => `<button data-h="${esc(h.id)}" class="${h.id === host ? 'on' : ''}" ${h.reachable ? '' : 'disabled'}>${ic(h.local ? 'laptop' : 'server', 'sm')}<b>${esc(h.name)}</b><small>${h.reachable ? (h.noClaude ? 'no claude' : h.local ? 'local' : h.latencyMs + ' ms') : 'offline'}</small></button>`).join('')}</div></div>
       <div class="two"><div class="field"><label>Folder</label><input class="input" id="nsDir" value="${esc(f?.cwd || recent[0] || '~')}" list="nsDirs"><datalist id="nsDirs">${recent.map(d => `<option value="${esc(d)}">`).join('')}</datalist></div>
       <div class="field"><label>Name</label><input class="input" id="nsName" placeholder="optional"></div></div>
-      <div class="two"><div class="field"><label>Model</label><select class="input" id="nsModel"><option value="">Default</option><option value="opus">Opus</option><option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="fable">Fable</option></select></div>
-      <div class="field"><label>Permission mode</label><select class="input" id="nsPerm"><option value="">Default</option><option value="auto">Auto</option><option value="acceptEdits">Accept edits</option><option value="plan">Plan</option><option value="manual">Manual</option></select></div></div>
-      <div class="toggle"><div class="t"><b>${ic('rc', 'sm')} Remote Control</b><small>Reach this session from claude.ai and the Claude app. Default set in Settings.</small></div><button class="sw ${rc ? 'on' : ''}" id="nsRc" aria-label="Remote Control"></button></div>
+      <div class="two"><div class="field cl-only"><label>Model</label><select class="input" id="nsModel"><option value="">Default</option><option value="opus">Opus</option><option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="fable">Fable</option></select></div>
+      <div class="field hn-only"><label>Model</label><input class="input" id="nsHModel" placeholder="Default"></div>
+      <div class="field cl-only"><label>Permission mode</label><select class="input" id="nsPerm"><option value="">Default</option><option value="auto">Auto</option><option value="acceptEdits">Accept edits</option><option value="plan">Plan</option><option value="manual">Manual</option></select></div></div>
+      <div class="toggle cl-only"><div class="t"><b>${ic('rc', 'sm')} Remote Control</b><small>Reach this session from claude.ai and the Claude app. Default set in Settings.</small></div><button class="sw ${rc ? 'on' : ''}" id="nsRc" aria-label="Remote Control"></button></div>
       <div class="field"><label>First prompt</label><textarea class="input" id="nsPrompt" placeholder="Optional. Paste from Promptpad, or leave empty to start idle.">${esc(prompt)}</textarea>
-      <div class="hint">Runs <code>claude</code> in a terminal held by the host's agent (<code>claude --bg</code> on a host without one).</div></div>
+      <div class="hint cl-only">Runs <code>claude</code> in a terminal held by the host's agent (<code>claude --bg</code> on a host without one).</div>
+      <div class="hint hn-only">Runs in a terminal held by the host's agent, which it needs.</div></div>
       <div class="err" id="nsErr"></div>
     </div>
     <footer><span class="sp">Ctrl+Enter to start · Esc to cancel</span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="nsGo">${ic('plus', 'sm')} Start session</button></footer></div>`);
@@ -732,12 +775,20 @@ function newSession(prompt = '', hostId?: string) {
     $$('#veil .hostpick button').forEach(x => x.classList.toggle('on', x === b));
   });
   $('#nsRc')!.onclick = () => { rc = !rc; $('#nsRc')!.classList.toggle('on', rc); };
+  const showHarness = () => {
+    $$('#veil .harnesspick button').forEach(x => x.classList.toggle('on', (x as HTMLElement).dataset.hn === harness));
+    $$<HTMLElement>('#veil .cl-only').forEach(x => x.hidden = harness !== 'claude');
+    $$<HTMLElement>('#veil .hn-only').forEach(x => x.hidden = harness === 'claude');
+  };
+  $$<HTMLButtonElement>('#veil .harnesspick button').forEach(b => b.onclick = () => { harness = b.dataset.hn!; ls.set('swarmroom.harness', harness); showHarness(); });
+  showHarness();
   ($('#veil [data-close]') as HTMLElement).onclick = closeVeil;
   const go = async () => {
     const btn = $<HTMLButtonElement>('#nsGo')!;
     btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Starting…';
     const val = (s: string) => ($(s) as HTMLInputElement).value.trim();
-    const req = { host, cwd: val('#nsDir'), name: val('#nsName'), model: val('#nsModel'), permissionMode: val('#nsPerm'), remoteControl: rc, prompt: val('#nsPrompt') };
+    const cl = harness === 'claude';
+    const req = { host, harness, cwd: val('#nsDir'), name: val('#nsName'), model: cl ? val('#nsModel') : val('#nsHModel'), permissionMode: cl ? val('#nsPerm') : '', remoteControl: cl && rc, prompt: val('#nsPrompt') };
     try {
       const r = await api.newSession(req);
       if (r.term) {
@@ -746,7 +797,7 @@ function newSession(prompt = '', hostId?: string) {
         pending.set(host + '|' + r.id, Date.now());
         closeVeil();
         switchTo(host + '|' + r.id);
-        toast(`Started ${esc(req.name || 'a session')} on ${esc(hostOf(host)?.name)}${rc ? ' · Remote Control on' : ''}`);
+        toast(`Started ${esc(req.name || HARNESS[harness])} on ${esc(hostOf(host)?.name)}${req.remoteControl ? ' · Remote Control on' : ''}`);
         poll();
         return;
       }
@@ -899,6 +950,14 @@ function toggleTheme() {
 }
 
 // ================= events =================
+document.addEventListener('change', e => {
+  const t = e.target as HTMLSelectElement;
+  if (!t.matches?.('select.hivehost')) return;
+  const host = isRemote(t.value) ? t.value : undefined;
+  if (t.dataset.hivehost === 'full') { fullHive = host ?? ''; renderAll(); return; }
+  const l = findLeaf(t.dataset.hivehost!);
+  if (l) { l.v = host ? { k: 'hive', host } : { k: 'hive' }; save(); renderAll(); }
+});
 document.addEventListener('click', async e => {
   const target = e.target as HTMLElement;
   if (!target.closest('#pop') && !target.closest('[data-act="splitmenu"],[data-act="smenu"],[data-act="hmenu"]')) closePop();
@@ -944,7 +1003,7 @@ document.addEventListener('click', async e => {
     case 'drawer': document.body.classList.toggle('drawer'); break;
     case 'full': full = full === t.dataset.app ? null : (t.dataset.app as 'pad' | 'hive'); renderAll(); break;
     case 'exitfull': full = null; renderAll(); break;
-    case 'pinfull': { const k = full!; full = null; splitLeaf(focus, 'row', k === 'pad' ? { k: 'pad' } : { k: 'hive' }); break; }
+    case 'pinfull': { const k = full!; full = null; splitLeaf(focus, 'row', k === 'pad' ? { k: 'pad' } : isRemote(fullHive) ? { k: 'hive', host: fullHive } : { k: 'hive' }); break; }
     case 'splitmenu': splitMenu(t, t.dataset.leaf!); break;
     case 'split': splitLeaf(t.dataset.leaf!, t.dataset.dir as 'row' | 'col', { k: 'empty' }); break;
     case 'max': maxed = maxed ? null : t.dataset.leaf!; focus = t.dataset.leaf!; renderAll(); break;

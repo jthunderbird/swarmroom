@@ -50,6 +50,14 @@ type Session struct {
 	UI string `json:"ui"`
 	// Held is the swarmroom terminal holding this session (it runs in swarmroom's agent).
 	Held string `json:"held,omitempty"`
+	// Harness is the coding agent: "" for Claude Code, else codex, opencode or omp
+	// (internal/harness).
+	Harness string `json:"harness,omitempty"`
+	// Conversation is a harness session's own id (what its resume command takes), when it has
+	// one yet. ID and SessionID of a harness session are "<harness>.<pid>", which stay the same
+	// while it runs (its conversation id only appears after the first message).
+	Conversation string `json:"conversation,omitempty"`
+	PPID         int    `json:"-"`
 }
 
 // Attachable reports whether swarmroom can open the session in a pane.
@@ -501,16 +509,22 @@ func InteractiveArgs(s Session, resume string) []string {
 
 // EndOutside ends a session's process (SIGTERM, then SIGKILL after 15 s).
 func EndOutside(ctx context.Context, h hosts.Host, s Session) error {
-	if s.PID <= 0 {
+	return EndProcess(ctx, h, s.PID, 15*time.Second)
+}
+
+// EndProcess ends a process on h: SIGTERM, then SIGKILL after grace.
+func EndProcess(ctx context.Context, h hosts.Host, pid int, grace time.Duration) error {
+	if pid <= 0 {
 		return fmt.Errorf("session has no process")
 	}
 	if h.Local() {
-		if err := endProcess(ctx, s.PID); err != nil {
+		if err := endProcess(ctx, pid, grace); err != nil {
 			return err
 		}
 	} else {
-		pid := fmt.Sprint(s.PID)
-		script := "kill " + pid + " 2>/dev/null; i=0; while kill -0 " + pid + " 2>/dev/null && [ $i -lt 30 ]; do sleep 0.5; i=$((i+1)); done; kill -0 " + pid + " 2>/dev/null && kill -9 " + pid + "; true"
+		p := fmt.Sprint(pid)
+		n := fmt.Sprint(int(grace / (500 * time.Millisecond)))
+		script := "kill " + p + " 2>/dev/null; i=0; while kill -0 " + p + " 2>/dev/null && [ $i -lt " + n + " ]; do sleep 0.5; i=$((i+1)); done; kill -0 " + p + " 2>/dev/null && kill -9 " + p + "; true"
 		if out, err := run(ctx, h.Script(ctx, script)); err != nil {
 			return fmt.Errorf("end session: %s", strings.TrimSpace(firstLine(string(out))))
 		}
