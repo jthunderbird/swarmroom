@@ -601,8 +601,6 @@ function makeBody(l: Leaf, key: string): Body {
     const bh = bv.host ?? 'local';
     b.bw = new BrowserView(bv.id, bh, hostOf(bh)?.name ?? bh, bv.url);
     b.bw.onState = st => { bv.url = st.url; bv.title = st.title; save(); refreshPanes(); };
-    b.bw.expanded = () => maxed === l.id;
-    b.bw.onExpand = () => { maxed = maxed === l.id ? null : l.id; focus = l.id; renderAll(); };
     b.gone = () => b.bw?.close();
     el.append(b.bw.el);
   } else if (v.k === 'pad') {
@@ -802,8 +800,9 @@ function renderStage() {
   const m = maxed ? findLeaf(maxed) : null;
   // Take a pane out of the page and put it back and an embedded page (promptpad) reloads and
   // loses its place. So the layout is only rebuilt when its structure changed (not for a focus,
-  // a resize or coming back to this workspace); otherwise the panes are just refreshed.
-  const sig = JSON.stringify([maxed, layout, 'r'], (k, v) => k === 'ratio' || k === 'path' ? undefined : v);
+  // a resize, coming back to this workspace, or a tab opened, closed or switched in a pane);
+  // otherwise the panes are just refreshed, which shows each pane's current tab in place.
+  const sig = JSON.stringify([maxed, layout, 'r'], (k, v) => k === 'ratio' || k === 'path' || k === 'tabs' || k === 'cur' ? undefined : v);
   if (box.dataset.sig === sig && box.firstChild) {
     refreshPanes();
     for (const p of $$('.pane', box)) p.classList.toggle('focus', p.dataset.leaf === focus);
@@ -827,14 +826,12 @@ function refreshPanes() {
     const head = $('.phead', sec)!;
     const html = headHTML(l);
     if (head.dataset.h !== html) { head.innerHTML = html; head.dataset.h = html; }
-    const b = bodies.get(l.tid);
-    if (!b || b.key !== bodyKey(l.v)) {
-      // bodyFor disposes the old body (taking its element out), so put the new one in explicitly
-      const nb = bodyFor(l);
-      for (const old of $$(':scope > .pbody', sec)) if (old !== nb.el && old.dataset.tab === l.tid) old.replaceWith();
-      if (nb.el.parentElement !== sec) sec.append(nb.el);
-      for (const x of $$(':scope > .pbody', sec)) x.hidden = x !== nb.el;
-    }
+    // the current tab's body (bodyFor makes a new one when its state changed, disposing the
+    // old one); the pane's other tabs stay in place, hidden, so an embedded page keeps its place
+    const nb = bodyFor(l);
+    for (const old of $$(':scope > .pbody', sec)) if (old !== nb.el && old.dataset.tab === l.tid) old.replaceWith();
+    if (nb.el.parentElement !== sec) sec.append(nb.el);
+    for (const x of $$(':scope > .pbody', sec)) x.hidden = x !== nb.el;
   }
 }
 function setFocus(id: string) {

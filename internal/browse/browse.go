@@ -108,6 +108,9 @@ func (m *Manager) start() error {
 		"--no-first-run", "--no-default-browser-check", "--mute-audio",
 		"--hide-crash-restore-bubble", "--disable-features=Translate,MediaRouter",
 		"--password-store=basic", "--use-mock-keychain",
+		// a dev browser: self-signed and other invalid certificates (a local app on https)
+		// load without the warning page, which a streamed headless browser cannot click past
+		"--ignore-certificate-errors",
 	}
 	if strings.Contains(strings.ToLower(filepath.Base(bin)), "headless") {
 		args = append(args, "--headless")

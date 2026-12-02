@@ -50,7 +50,7 @@ The Files button opens a file browser for this computer or any host (pick it at 
 
 ### Browser panes
 
-A Browser pane shows web pages from one host, picked like Files (from a session's pane it is that session's host). The browser runs on that host, inside swarmroom's agent there, and its screen streams into the pane, so `localhost:3000` is that host's dev server or container even when you are looking from a phone or another PC. It uses the Chrome, Edge or Chromium installed on the host; if there is none, the pane offers to download Chromium there (Google's Chrome for Testing build, about 100 MB). Links that open a new tab open in the same pane. Ctrl+C copies the page's selection to your clipboard and Ctrl+V pastes into the page. The button at the right of the address bar fills the window with the pane and brings it back.
+A Browser pane shows web pages from one host, picked like Files (from a session's pane it is that session's host). The browser runs on that host, inside swarmroom's agent there, and its screen streams into the pane, so `localhost:3000` is that host's dev server or container even when you are looking from a phone or another PC. It uses the Chrome, Edge or Chromium installed on the host; if there is none, the pane offers to download Chromium there (Google's Chrome for Testing build, about 100 MB). Links that open a new tab open in the same pane. Ctrl+C copies the page's selection to your clipboard and Ctrl+V pastes into the page. Certificate errors are ignored (it is a browser for your own dev apps), so a self-signed https app opens without a warning.
 
 ### Tools and plan usage
 
