@@ -9,10 +9,13 @@ export interface Session {
   harness?: 'codex' | 'opencode' | 'omp'; // absent for Claude Code
   conversation?: string; // a harness session's own id, once it has one
 }
+export interface UsageWindow { label: string; pct: number; resetsAt: number }
+export interface Tool { id: string; name: string; version?: string; signedIn: boolean; plan?: string; windows?: UsageWindow[]; estimated?: boolean }
 export interface HostState {
   id: string; name: string; ssh?: string; local: boolean; polled: boolean; auth: string; needsLogin: boolean;
   reachable: boolean; error?: string; noClaude?: boolean; loggedIn: boolean; version?: string; latencyMs: number;
   agent: boolean; // swarmroom's agent there is connected
+  tools?: Tool[]; // coding tools installed on the host, with plan usage when there is some
   sessions: Session[];
 }
 export interface TermInfo { id: string; host: string; kind: 'shell' | 'attach'; session?: string; title: string; cwd?: string; alive: boolean; started: string; viewers: number; mine?: boolean }

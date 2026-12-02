@@ -413,3 +413,24 @@ select.hivehost{margin-left:8px;background:var(--panel);border:1px solid var(--b
   .hostpick{grid-template-columns:1fr 1fr}
   .two{grid-template-columns:1fr}
 }
+
+/* coding tools: marks and plan usage */
+.toolmark{display:inline-flex;align-items:center;flex:none;color:var(--muted)}
+.toolmark .logo-tool{width:13px;height:13px}
+.toolmark.lg .logo-tool{width:15px;height:15px}
+.item .name{display:flex;align-items:center;gap:6px}
+.item .name>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.tools{flex:1;min-width:0;display:flex;flex-direction:column;gap:7px;padding:2px 4px}
+.toolshost{font:600 10px/14px Inter,sans-serif;color:var(--faint);text-transform:uppercase;letter-spacing:.05em;display:flex;align-items:center;gap:5px}
+.tool.dim{opacity:.6}
+.tool .th{display:flex;align-items:center;gap:6px;min-width:0}
+.tool .th b{font:600 12px/16px Inter,sans-serif;white-space:nowrap}
+.tool .th small{color:var(--faint);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ubar{display:grid;grid-template-columns:18px 1fr 30px 38px;align-items:center;gap:6px;margin-top:4px;font:500 10.5px/12px Inter,sans-serif;color:var(--muted)}
+.ubar .ul{color:var(--faint)}
+.ubar .bar{height:5px;border-radius:99px;background:var(--border);overflow:hidden}
+.ubar .bar i{display:block;height:100%;border-radius:99px;transition:width .4s}
+.ubar .bar i.ok{background:var(--ok)}.ubar .bar i.warn{background:var(--warn)}.ubar .bar i.bad{background:var(--bad)}
+.ubar .up{text-align:right;color:var(--text)}
+.ubar .ur{text-align:right;color:var(--faint)}
+.sidefoot{align-items:flex-end}

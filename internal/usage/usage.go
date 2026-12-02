@@ -344,7 +344,12 @@ func claudeSignedIn() bool {
 }
 
 // UsageURL is where Claude's account usage is asked from (changed in tests).
-var UsageURL = "https://api.anthropic.com/api/oauth/usage"
+var UsageURL = func() string {
+	if u := os.Getenv("SWARMROOM_CLAUDE_USAGE_URL"); u != "" {
+		return u // for tests
+	}
+	return "https://api.anthropic.com/api/oauth/usage"
+}()
 
 type claudeWin struct {
 	Utilization float64 `json:"utilization"`

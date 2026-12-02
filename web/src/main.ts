@@ -2,6 +2,7 @@
 import './style.css';
 import './app.css';
 import { ic } from './icons';
+import { logo } from './logos';
 import { api, type HostState, type Session, type State, type TermInfo } from './api';
 import { TermView, setAppKeys } from './termview';
 
@@ -260,8 +261,12 @@ const errMsg = (e: unknown) => esc((e as Error)?.message ?? e);
 const HARNESS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', omp: 'omp' };
 const agentName = (s?: Session | null) => HARNESS[s?.harness ?? 'claude'];
 function rcState(s: Session) { return !s.rc ? (s.running ? 'off' : 'off') : 'live'; }
+/** Which tool a session is, as its mark; hover for the name. */
+const toolMark = (s: Session) => `<span class="toolmark" title="${esc(agentName(s))}">${logo(s.harness ?? 'claude')}</span>`;
 function rcPill(s: Session) {
-  if (s.harness) return `<span class="badge hn" title="${esc(HARNESS[s.harness])} session">${esc(HARNESS[s.harness])}</span>`;
+  // Remote Control is a Claude Code feature today, but any tool can have it: show it wherever a
+  // session has it on, and the "off" hint only for tools that can have it.
+  if (s.harness && !s.rc) return '';
   const st = rcState(s);
   const tip = st === 'live'
     ? 'Remote Control connected: reachable from claude.ai and the Claude app.'
@@ -271,11 +276,12 @@ function rcPill(s: Session) {
 function sessionItem(s: Session) {
   const cur = current === wsKeyOf(s);
   const dim = s.ui === 'stale' || s.ui === 'offline' || s.ui === 'failed';
-  const badge = s.ui === 'idle' ? '' : `<span class="badge ${s.ui} hideonhover">${LABEL[s.ui]}</span>`;
+  // "working" is the pulsing green dot; the other states get a word
+  const badge = s.ui === 'idle' || s.ui === 'working' ? '' : `<span class="badge ${s.ui} hideonhover">${LABEL[s.ui]}</span>`;
   return `<div class="item ${cur ? 'cur' : ''} ${dim ? 'dim' : ''}" data-act="open" data-host="${esc(s.host)}" data-id="${esc(s.id)}" title="${esc(s.name)} · ${esc(s.cwd)}">
     <span class="sdot st ${s.ui}"></span>
     <div class="body">
-      <div class="name"><span>${esc(s.name)}</span></div>
+      <div class="name">${toolMark(s)}<span>${esc(s.name)}</span></div>
       <div class="line2"><div class="meta">${ic('folder')}${esc(base(s.cwd))}<span>·</span><span title="last activity">${ago(s.activity || s.startedAt)}</span></div>${rcPill(s)}</div>
     </div>
     <div class="right">${badge}
@@ -295,6 +301,32 @@ function hostHead(h: HostState) {
     <span class="lat ${ok || !h.polled ? '' : 'bad'}">${lat}</span>
     <button class="iconbtn add" data-act="newsession" data-host="${esc(h.id)}" title="New session on ${esc(h.name)}">${ic('plus', 'xs')}</button>
     <button class="iconbtn add" data-act="hmenu" data-id="${esc(h.id)}" title="Host actions">${ic('more', 'xs')}</button></div>`;
+}
+/** Time until a usage window resets: 3h12m, 2d4h. */
+function until(at: number) {
+  const s = Math.max(0, at - Date.now() / 1000);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return d ? `${d}d${h}h` : h ? `${h}h${m}m` : `${m}m`;
+}
+const usageClass = (p: number) => p >= 80 ? 'bad' : p >= 50 ? 'warn' : 'ok';
+/** Bottom of the sidebar: the coding tools installed on the host you are looking at, and plan usage where there is some. */
+function toolsPanel() {
+  const hid = focusedSession()?.host ?? current.split('|')[0];
+  const h = hostOf(hid && hostOf(hid) ? hid : 'local');
+  const tools = h?.tools ?? [];
+  if (!h || !tools.length) {
+    return `<div class="acct"><div class="avatar">${ic('session', 'sm')}</div><div><b>Claude Code ${esc(hostOf('local')?.version || '')}</b><small>${hostOf('local')?.loggedIn ? 'signed in on this computer' : 'not signed in here'}</small></div></div>`;
+  }
+  const rows = tools.map(t => {
+    const sub = [t.version, t.plan, t.signedIn ? '' : 'not signed in'].filter(Boolean).join(' · ');
+    const bars = (t.windows ?? []).map(w => {
+      const p = Math.min(100, Math.round(w.pct));
+      const tip = `${w.label} window: ${p}% used${w.resetsAt ? `, resets in ${until(w.resetsAt)}` : ''}${t.estimated ? ' (last known)' : ''}`;
+      return `<div class="ubar" title="${esc(tip)}"><span class="ul">${esc(w.label)}</span><span class="bar"><i class="${usageClass(w.pct)}" style="width:${Math.max(p, 2)}%"></i></span><span class="up">${p}%</span><span class="ur">${w.resetsAt ? until(w.resetsAt) : ''}</span></div>`;
+    }).join('');
+    return `<div class="tool ${t.signedIn ? '' : 'dim'}"><div class="th"><span class="toolmark lg" title="${esc(t.name)}">${logo(t.id)}</span><b>${esc(t.name)}</b><small>${esc(sub)}</small></div>${bars}</div>`;
+  }).join('');
+  return `<div class="tools">${h.local ? '' : `<div class="toolshost">${ic('server', 'xs')} ${esc(h.name)}</div>`}${rows}</div>`;
 }
 function renderSide() {
   const side = $('#side')!;
@@ -327,7 +359,7 @@ function renderSide() {
       <div class="none" style="padding-left:14px">${(S?.hosts.length ?? 1) - 1} SSH host${(S?.hosts.length ?? 1) - 1 === 1 ? '' : 's'} · <a href="#" data-act="addhost">Add host</a></div>
     </div>
     <div class="sidefoot">
-      <div class="acct"><div class="avatar">${ic('session', 'sm')}</div><div><b>Claude Code ${esc(hostOf('local')?.version || '')}</b><small>${hostOf('local')?.loggedIn ? 'signed in on this computer' : 'not signed in here'}</small></div></div>
+      ${toolsPanel()}
       <button class="iconbtn" data-act="settings" title="Settings">${ic('sliders')}</button>
     </div>`;
   const sc = $('.scroll', side);
