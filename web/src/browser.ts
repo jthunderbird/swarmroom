@@ -29,11 +29,6 @@ export class BrowserView {
   private onUp: (e: MouseEvent) => void = () => {};
   /** The page changed (address or title): the pane saves it and updates its header. */
   onState: (s: BrowserState) => void = () => {};
-  /** The expand button: fill the window with this pane, or go back to the layout. */
-  onExpand: () => void = () => {};
-  /** Whether the pane fills the window now (for the expand button's icon). */
-  expanded: () => boolean = () => false;
-  private shownExpanded: boolean | null = null;
 
   /** `host` is the host whose browser shows this pane (its agent runs it); `hostName` names it. */
   constructor(public id: string, public host: string, private hostName: string, url = '') {
@@ -46,7 +41,6 @@ export class BrowserView {
         <button class="iconbtn fwd" data-b="fwd" title="Forward (Alt+Right)" disabled>${ic('back', 'sm')}</button>
         <button class="iconbtn" data-b="reload" title="Reload (F5)">${ic('refresh', 'sm')}</button>
         <input class="bw-addr" spellcheck="false" placeholder="Address or search (localhost is ${esc(hostName)})" value="${esc(url)}">
-        <button class="iconbtn" data-b="expand" title="Fill the window">${ic('max', 'sm')}</button>
       </div>
       <div class="bw-view"><img alt="" draggable="false"><textarea class="bw-keys" aria-label="Browser page" spellcheck="false"></textarea><div class="bw-note" hidden></div></div>`;
     this.view = this.el.querySelector('.bw-view')!;
@@ -62,17 +56,7 @@ export class BrowserView {
 
   private send(m: object) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(m)); }
 
-  private paintExpand() {
-    const x = this.expanded();
-    if (x === this.shownExpanded) return;
-    this.shownExpanded = x;
-    const b = this.el.querySelector('[data-b="expand"]')!;
-    b.innerHTML = ic(x ? 'min' : 'max', 'sm');
-    b.setAttribute('title', x ? 'Back to the layout' : 'Fill the window');
-  }
-
   private sendSize() {
-    this.paintExpand();
     const w = Math.floor(this.view.clientWidth), h = Math.floor(this.view.clientHeight);
     if (w < 50 || h < 50) return; // hidden tab or page
     this.size = { w, h };
@@ -157,7 +141,6 @@ export class BrowserView {
         case 'fwd': this.send({ t: 'fwd' }); break;
         case 'reload': this.send({ t: this.busy ? 'stop' : 'reload' }); break;
         case 'again': this.navigate(b.dataset.u ?? this.addr.value); break;
-        case 'expand': this.onExpand(); break;
         case 'retry': this.showNote(''); this.connect(); break;
         case 'install': void this.install(b); break;
       }
