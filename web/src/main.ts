@@ -7,6 +7,7 @@ import { FileBrowser } from './files';
 import { BrowserView } from './browser';
 import { api, type HostState, type Session, type State, type TermInfo } from './api';
 import { TermView, setAppKeys } from './termview';
+import { THEMES, type Kind, type Theme, applyTheme, byId, defaultFor } from './themes';
 
 // ================= types =================
 type View =
@@ -1232,6 +1233,8 @@ function loginHost(id: string) {
 function settings() {
   const rc = S?.settings.remoteControlDefault ?? true;
   openVeil(`<div class="modal"><header><h2>Settings</h2></header><div class="mb">
+    <div class="toggle themes"><div class="t"><b>${ic(theme === 'dark' ? 'moon' : 'sun', 'sm')} Theme</b><small>The top bar's sun/moon switches between the dark and the light theme picked here.</small>
+      ${(['dark', 'light'] as Kind[]).map(k => `<div class="throw"><span>${k === 'dark' ? 'Dark' : 'Light'}</span>${THEMES.filter(t => t.kind === k).map(t => `<button class="thpick ${pickedTheme(k).id === t.id ? 'picked' : ''} ${theme === k && pickedTheme(k).id === t.id ? 'on' : ''}" data-th="${t.id}" title="${esc(t.name)}"><i style="${themeSwatch(t)}"></i>${esc(t.name)}</button>`).join('')}</div>`).join('')}</div></div>
     <div class="toggle"><div class="t"><b>${ic('rc', 'sm')} Remote Control for new sessions</b><small>Default on. Each new session can still opt out.</small></div><button class="sw ${rc ? 'on' : ''}" id="stRc"></button></div>
     <div class="toggle"><div class="t"><b>${ic('hive', 'sm')} Hivewire</b><small>${S?.hivewire.running ? 'Built in and running.' : esc(S?.hivewire.error || 'Not running.')}</small></div></div>
     <div class="toggle"><div class="t"><b>${ic('pad', 'sm')} Promptpad</b><small>${S?.pad.version ? 'Built in, version ' + esc(S.pad.version) + '. Follows the swarmroom theme.' : esc(S?.pad.error || 'Downloading…')}</small></div></div>
@@ -1249,7 +1252,24 @@ function settings() {
     await api.settings({ padSendSubmits: on }).catch(e => toast(errMsg(e), 'err'));
     poll();
   };
+  $('#veil .themes')!.addEventListener('click', e => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-th]');
+    const t = b && byId(b.dataset.th);
+    if (!t) return;
+    setTheme(t);
+    for (const x of $('#veil .themes')!.querySelectorAll<HTMLElement>('[data-th]')) {
+      const y = byId(x.dataset.th)!;
+      x.classList.toggle('picked', pickedTheme(y.kind).id === y.id);
+      x.classList.toggle('on', y.id === t.id);
+    }
+  });
   ($('#veil [data-close]') as HTMLElement).onclick = closeVeil;
+}
+/** A small preview of a theme: its side, panel and accent colors. */
+function themeSwatch(t: Theme): string {
+  const base = t.kind === 'dark' ? { '--side': '#0d1015', '--panel': '#10141a', '--accent': '#8088ff', '--border2': '#2a3240' } : { '--side': '#fafbfc', '--panel': '#ffffff', '--accent': '#5a5fe0', '--border2': '#d6dae2' };
+  const v = { ...base, ...t.vars } as Record<string, string>;
+  return `background:linear-gradient(90deg,${v['--side']} 0 40%,${v['--panel']} 40% 75%,${v['--accent']} 75%);border-color:${v['--border2']}`;
 }
 function palette() {
   interface It { icon: string; t: string; sub: string; run: () => void }
@@ -1266,6 +1286,7 @@ function palette() {
     { icon: ic('server'), t: 'Add SSH host…', sub: '', run: addHost },
     { icon: ic('sliders'), t: 'Settings', sub: '', run: settings },
     { icon: ic(theme === 'dark' ? 'sun' : 'moon'), t: 'Toggle light / dark', sub: '', run: toggleTheme },
+    ...THEMES.map(t => ({ icon: ic(t.kind === 'dark' ? 'moon' : 'sun'), t: 'Theme: ' + t.name, sub: t.kind, run: () => setTheme(t) })),
   ];
   openVeil(`<div class="palette"><div class="pin">${ic('search')}<input id="pq" placeholder="Search sessions and commands…"></div><div class="plist" id="pl"></div>
     <div class="pfoot"><span>↑↓ navigate</span><span>Enter open</span><span>Esc close</span></div></div>`);
@@ -1289,11 +1310,15 @@ function paintTitleBar() {
   const m = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (m) m.content = color;
 }
-function toggleTheme() {
-  theme = theme === 'dark' ? 'light' : 'dark';
-  document.documentElement.dataset.theme = theme;
+/** The theme last picked for each kind (the top bar toggle switches between the two). */
+const pickedTheme = (k: Kind): Theme => byId(ls.get('swarmroom.theme.' + k)) ?? defaultFor(k);
+function toggleTheme() { setTheme(pickedTheme(theme === 'dark' ? 'light' : 'dark')); }
+function setTheme(t: Theme) {
+  theme = t.kind;
+  ls.set('swarmroom.theme', t.kind);
+  ls.set('swarmroom.theme.' + t.kind, t.id);
+  applyTheme(t);
   paintTitleBar();
-  ls.set('swarmroom.theme', theme);
   for (const b of bodies.values()) b.tv?.setTheme(theme === 'light');
   syncPadTheme();
   renderSide(); renderTop();
@@ -1483,6 +1508,6 @@ function endUnshownTerms() {
   }
 }
 
-document.documentElement.dataset.theme = theme;
+applyTheme(pickedTheme(theme));
 paintTitleBar();
 loadUI().then(() => { renderAll(); poll(); setInterval(poll, 2000); });

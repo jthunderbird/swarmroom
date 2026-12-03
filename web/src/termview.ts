@@ -16,6 +16,14 @@ const lightTheme = {
   black: '#1d2230', red: '#dc3d3d', green: '#0f9f6e', yellow: '#b07800', blue: '#2563eb', magenta: '#9333ea', cyan: '#0891b2', white: '#d6dae2',
   brightBlack: '#5d6576', brightRed: '#ef4444', brightGreen: '#10b981', brightYellow: '#c98a04', brightBlue: '#3b82f6', brightMagenta: '#a855f7', brightCyan: '#06b6d4', brightWhite: '#ffffff',
 };
+/** The ANSI palette of the theme's kind, on the page theme's terminal background and text colors. */
+function termTheme(light: boolean) {
+  const base = light ? lightTheme : darkTheme;
+  const css = getComputedStyle(document.documentElement);
+  const bg = css.getPropertyValue('--term').trim() || base.background;
+  const fg = css.getPropertyValue('--term-text').trim() || base.foreground;
+  return { ...base, background: bg, foreground: fg, cursorAccent: bg };
+}
 
 /** Copy text, falling back to execCommand where the clipboard API is unavailable (plain http).
  *  Tells the page (a "swarmroom:copied" event) so it can say so. */
@@ -78,7 +86,7 @@ export class TermView {
     this.term = new Terminal({
       fontFamily: "'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace",
       fontSize: 13, lineHeight: 1.15, cursorBlink: true, allowProposedApi: true, scrollback: 10000,
-      theme: light ? lightTheme : darkTheme,
+      theme: termTheme(light),
     });
     this.term.loadAddon(this.fit);
     this.term.loadAddon(new WebLinksAddon());
@@ -156,7 +164,7 @@ export class TermView {
     if (this.wantFocus) this.term.focus();
   }
 
-  setTheme(light: boolean) { this.term.options.theme = light ? lightTheme : darkTheme; }
+  setTheme(light: boolean) { this.term.options.theme = termTheme(light); }
 
   private send(b: Uint8Array) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(b); }
 
