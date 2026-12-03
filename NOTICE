@@ -9,6 +9,7 @@ web UI or linked into the binary:
 - go-pty, MIT License, https://github.com/aymanbagabas/go-pty
 - coder/websocket, ISC License, https://github.com/coder/websocket
 - fyne.io/systray (Windows tray icon), BSD 3-Clause License, https://github.com/fyne-io/systray
+- go-webview2 and go-winloader (the Windows window), MIT License, https://github.com/jchv/go-webview2
 - Icon shapes adapted from Lucide, ISC License, https://lucide.dev
 
 Built in:

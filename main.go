@@ -34,7 +34,10 @@ var version = "dev"
 type app struct {
 	url  string
 	stop func()
-	// window is the app window openUI started, when swarmroom can tell that it was closed.
+	// open: show the UI at start (the -open flag).
+	open bool
+	// window is the app window openUI started, when swarmroom can tell that it was closed
+	// (Linux and macOS; on Windows the window is swarmroom's own, see window_windows.go).
 	window *exec.Cmd
 }
 
@@ -80,7 +83,7 @@ func main() {
 	// One swarmroom per settings folder: starting it again just shows the window of the one that runs.
 	if u := runningElsewhere(*cfgPath); u != "" {
 		if *open {
-			openUI(u)
+			showElsewhere(u)
 		}
 		return
 	}
@@ -88,7 +91,8 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	if *open {
+	a.open = *open
+	if *open && runtime.GOOS != "windows" {
 		a.window = openUI(a.url)
 	}
 	// On Windows this is the tray icon (blocks until Quit, or until the window is closed);
@@ -197,7 +201,8 @@ func waitForSignal() {
 	<-sig
 }
 
-// openUI prefers a chromeless app window (Edge or Chrome --app) and falls back to the default browser.
+// openUI (Linux and macOS) prefers a chromeless app window (Chrome or Edge --app) and falls back to
+// the default browser.
 //
 // The window gets a browser profile of its own, so it is a browser process of its own: when it
 // ends, the window was closed. The command is returned for that; nil means swarmroom
@@ -208,14 +213,6 @@ func openUI(url string) *exec.Cmd {
 	}
 	var candidates []string
 	switch runtime.GOOS {
-	case "windows":
-		pf, pf86, local := os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("LocalAppData")
-		candidates = []string{
-			filepath.Join(pf86, `Microsoft\Edge\Application\msedge.exe`),
-			filepath.Join(pf, `Microsoft\Edge\Application\msedge.exe`),
-			filepath.Join(pf, `Google\Chrome\Application\chrome.exe`),
-			filepath.Join(local, `Google\Chrome\Application\chrome.exe`),
-		}
 	case "darwin":
 		candidates = []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"}
 	default:
