@@ -62,6 +62,7 @@ The bottom left lists the coding tools installed on the host you are looking at.
 
 - **Copy and paste in terminals:** selecting text copies it (Claude Code's own selection too), right-click on a selection copies, Ctrl+V pastes.
 - **Promptpad** (your unsent prompts) and **Hivewire** (every subagent, live; a remote host's too) are built in and follow the light or dark theme.
+- **Themes:** Settings has four dark and four light themes (Swarmroom, Promptpad, which matches promptpad's own colors, Graphite, Deep Sea; Swarmroom, Promptpad, Paper, Mint). The sun/moon in the top bar switches between the dark and the light one you picked.
 - **Copy to session:** in promptpad, the button under a block's copy button sends the block to any running session (on any host) as pasted text with a newline at the end. By default it is not submitted and you press Enter; turn on "Copy to session runs the prompt" in Settings to have swarmroom press Enter for you.
 - **New sessions:** pick a host, folder, agent, model, permission mode and first prompt. Remote Control is on by default (Settings).
 - **Small screens:** below 768 px the sidebar becomes a drawer.
