@@ -5,11 +5,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"fyne.io/systray"
+	webview2 "github.com/jchv/go-webview2"
 
 	"github.com/jthunderbird/swarmroom/internal/agent"
 	"github.com/jthunderbird/swarmroom/internal/config"
@@ -30,49 +31,99 @@ func setupLogging() {
 	}
 }
 
+func init() {
+	// the window's message loop must stay on the thread that made the window: keep main()
+	// on the main thread
+	runtime.LockOSThread()
+}
+
+// runShell shows swarmroom's window and the tray icon, and returns when swarmroom should stop:
+// the window was closed, or Quit was picked in the tray.
 func runShell(a *app) {
-	systray.Run(func() {
-		if ico, err := winres.ICO(iconPNG); err == nil {
-			systray.SetIcon(ico)
+	var w webview2.WebView
+	if a.open {
+		if w = newWindow(a.url); w == nil {
+			log.Printf("WebView2 is not available: opening the default browser instead")
+			missingWebView2()
+			openBrowser(a.url)
 		}
-		systray.SetTitle("swarmroom")
-		systray.SetTooltip("swarmroom: " + a.url)
-		open := systray.AddMenuItem("Open swarmroom", "Open the swarmroom window")
-		browser := systray.AddMenuItem("Open in browser", a.url)
-		systray.AddSeparator()
-		quit := systray.AddMenuItem("Quit", "Stop swarmroom (sessions keep running)")
-		quitAll := systray.AddMenuItem("Quit and end sessions", "Stop swarmroom and end every session and terminal its agent holds")
-		// the window was closed: swarmroom ends with it (sessions live on in the agent). A launch that
-		// only handed the window to the running browser ends at once and does not count.
-		if w := a.window; w != nil {
-			go func() {
-				start := time.Now()
-				_ = w.Wait()
-				if time.Since(start) > 5*time.Second {
-					systray.Quit()
-				}
-			}()
+	}
+	trayDone := make(chan struct{})
+	go func() {
+		runtime.LockOSThread() // the tray has its own window and message loop
+		defer close(trayDone)
+		systray.Run(func() { trayMenu(a, w) }, func() {})
+	}()
+	if w == nil {
+		<-trayDone // no window: the tray's Quit ends swarmroom
+		return
+	}
+	w.Run() // until the window is closed (or Quit in the tray terminates it)
+	w.Destroy()
+	systray.Quit()
+	<-trayDone
+}
+
+func trayMenu(a *app, w webview2.WebView) {
+	if ico, err := winres.ICO(iconPNG); err == nil {
+		systray.SetIcon(ico)
+	}
+	systray.SetTitle("swarmroom")
+	systray.SetTooltip("swarmroom: " + a.url)
+	open := systray.AddMenuItem("Open swarmroom", "Show the swarmroom window")
+	browser := systray.AddMenuItem("Open in browser", a.url)
+	systray.AddSeparator()
+	quit := systray.AddMenuItem("Quit", "Stop swarmroom (sessions keep running)")
+	quitAll := systray.AddMenuItem("Quit and end sessions", "Stop swarmroom and end every session and terminal its agent holds")
+	stop := func() {
+		if w != nil {
+			w.Dispatch(w.Terminate) // runShell then quits the tray
+			return
 		}
-		go func() {
-			for {
-				select {
-				case <-open.ClickedCh:
-					openUI(a.url)
-				case <-browser.ClickedCh:
+		systray.Quit()
+	}
+	go func() {
+		for {
+			select {
+			case <-open.ClickedCh:
+				if w != nil {
+					raise(w)
+				} else {
 					openBrowser(a.url)
-				case <-quit.ClickedCh:
-					systray.Quit()
-					return
-				case <-quitAll.ClickedCh:
-					if err := agent.Stop(); err != nil {
-						log.Printf("agent stop: %v", err)
-					}
-					systray.Quit()
-					return
 				}
+			case <-browser.ClickedCh:
+				openBrowser(a.url)
+			case <-quit.ClickedCh:
+				stop()
+				return
+			case <-quitAll.ClickedCh:
+				if err := agent.Stop(); err != nil {
+					log.Printf("agent stop: %v", err)
+				}
+				stop()
+				return
 			}
-		}()
-	}, func() {})
+		}
+	}()
+}
+
+// showElsewhere: swarmroom already runs; open a window on it, for as long as it stays open.
+func showElsewhere(url string) {
+	w := newWindow(url)
+	if w == nil {
+		missingWebView2()
+		openBrowser(url)
+		return
+	}
+	w.Run()
+	w.Destroy()
+}
+
+func missingWebView2() {
+	msg, _ := syscall.UTF16PtrFromString("swarmroom opens in its own window, which needs the Microsoft Edge WebView2 Runtime (part of Windows 10 and 11; install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703).\n\nOpening swarmroom in your browser instead.")
+	title, _ := syscall.UTF16PtrFromString("swarmroom")
+	box := syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW")
+	_, _, _ = box.Call(0, uintptr(unsafe.Pointer(msg)), uintptr(unsafe.Pointer(title)), 0x30) // MB_ICONWARNING
 }
 
 func fatal(err error) {

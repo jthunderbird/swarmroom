@@ -1186,11 +1186,15 @@ function palette() {
   };
   $('#pl')!.onclick = e => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-i]'); if (b) { closeVeil(); shown[+b.dataset.i!].run(); } };
 }
-/** The app window's title bar (Chrome and Edge app windows, installed web apps) takes the
- *  page's theme-color: match it to the sidebar and top bar of the current theme. */
+/** Match the window's title bar to the theme (the sidebar and top bar color). swarmroom's own
+ *  window on Windows colors it through swarmroomTitleBar; browsers that use theme-color (an
+ *  installed web app, a phone) read the meta tag. */
 function paintTitleBar() {
+  const color = getComputedStyle(document.documentElement).getPropertyValue('--side').trim() || (theme === 'light' ? '#fafbfc' : '#0d1015');
   const m = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (m) m.content = getComputedStyle(document.documentElement).getPropertyValue('--side').trim() || (theme === 'light' ? '#fafbfc' : '#0d1015');
+  if (m) m.content = color;
+  const native = (window as unknown as { swarmroomTitleBar?: (dark: boolean, color: string) => Promise<void> }).swarmroomTitleBar;
+  if (native) void native(theme !== 'light', color).catch(() => {});
 }
 function toggleTheme() {
   theme = theme === 'dark' ? 'light' : 'dark';

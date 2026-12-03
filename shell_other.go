@@ -55,3 +55,6 @@ func fatal(err error) {
 	fmt.Fprintln(os.Stderr, "swarmroom:", err)
 	os.Exit(1)
 }
+
+// showElsewhere: swarmroom already runs; show its window.
+func showElsewhere(url string) { openUI(url) }
