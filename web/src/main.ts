@@ -710,7 +710,8 @@ function tabLabel(v: View) {
 function headHTML(l: Leaf) {
   const title = l.tabs.length < 2 ? `<div class="ttl">${viewTitle(l.v, l)}</div>` : `<div class="ttl ptabs">${l.tabs.map((t, i) => i === l.cur
     ? `<span class="ptab on" title="${esc(tabTitleText(t.v))}">${viewTitle(t.v, l)}<button class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</button></span>`
-    : `<button class="ptab" data-act="tab" data-leaf="${l.id}" data-i="${i}" title="${esc(tabTitleText(t.v))}">${tabLabel(t.v)}<span class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</span></button>`).join('')}</div>`;
+    : `<button class="ptab" data-act="tab" data-leaf="${l.id}" data-i="${i}" title="${esc(tabTitleText(t.v))}">${tabLabel(t.v)}<span class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</span></button>`).join('')}</div>
+    <button class="iconbtn tabmore" data-act="tabmore" data-leaf="${l.id}" title="All tabs in this pane" hidden>${ic('chev', 'sm')}</button>`;
   return `${title}
     <div class="acts">
       <button class="iconbtn" data-act="split" data-dir="row" data-leaf="${l.id}" title="Split this pane right (Ctrl+\\)">${ic('right', 'sm')}</button>
@@ -866,7 +867,7 @@ function renderTop() {
   $('#topbar')!.classList.toggle('native', !!winCtl);
   $('#topbar')!.innerHTML = `
     <button class="iconbtn" id="menuBtn" data-act="drawer">${ic('menu')}</button>
-    <button class="brandbtn" data-act="home" title="Home workspace"><img class="logo" src="swarmroom.png" alt=""><b>swarmroom</b></button>
+    <div class="brandbtn"><img class="logo" src="swarmroom.png" alt="" draggable="false"><b>swarmroom</b></div>
     <div class="crumb hide-narrow">${s ? `<span class="sep">/</span><span class="nm">${esc(s.name)}</span><span class="cwd">${esc(s.cwd)}</span>` : ''}</div>
     <span class="sp"></span>
     <button class="topsearch" data-act="palette" title="Search sessions, open things, run commands">${ic('search', 'sm')}<span>Search sessions, run a command…</span><kbd>Ctrl ⇧ K</kbd></button>
@@ -920,6 +921,43 @@ function openPop(anchor: Element, html: string, align: 'right' | 'left' = 'right
   p.onclick = e => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-pact]'); if (b && onClick) onClick(b); };
 }
 const closePop = () => $('#pop')!.classList.remove('show');
+
+/** The pane's tabs as a list (when they do not all fit in its header): pick one to show it. */
+function tabMenu(btn: Element, lid: string) {
+  const l = findLeaf(lid);
+  if (!l) return;
+  openPop(btn, l.tabs.map((t, i) => `<button class="mi${i === l.cur ? ' on' : ''}" data-pact="t" data-i="${i}">${tabLabel(t.v)}</button>`).join(''), 'right', (b) => {
+    closePop();
+    showTab(lid, +b.dataset.i!);
+  });
+}
+/** A pane header whose tabs overflow shows the all-tabs button, and keeps the shown tab in view. */
+const tabsRO = new ResizeObserver((es) => { for (const e of es) fitTabs(e.target as HTMLElement); });
+function fitTabs(row: HTMLElement) {
+  const more = row.parentElement?.querySelector<HTMLElement>('.tabmore');
+  if (more) more.hidden = row.scrollWidth <= row.clientWidth + 1;
+  const on = row.querySelector<HTMLElement>('.ptab.on');
+  if (on) {
+    if (on.offsetLeft < row.scrollLeft) row.scrollLeft = on.offsetLeft;
+    else if (on.offsetLeft + on.offsetWidth > row.scrollLeft + row.clientWidth) row.scrollLeft = on.offsetLeft + on.offsetWidth - row.clientWidth;
+  }
+}
+new MutationObserver(() => $$('.ptabs').forEach((r) => tabsRO.observe(r))).observe(document.getElementById('stage')!, { childList: true, subtree: true });
+// the mouse wheel scrolls a row of tabs sideways; a middle click closes a tab
+document.addEventListener('wheel', (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLElement>('.ptabs');
+  if (!row || row.scrollWidth <= row.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  e.preventDefault();
+  row.scrollLeft += e.deltaY;
+}, { passive: false });
+document.addEventListener('mousedown', (e) => { if (e.button === 1 && (e.target as HTMLElement).closest('.ptab')) e.preventDefault(); });
+document.addEventListener('auxclick', (e) => {
+  if (e.button !== 1) return;
+  const x = (e.target as HTMLElement).closest('.ptab')?.querySelector<HTMLElement>('[data-act="closetab"]');
+  if (!x) return;
+  e.preventDefault();
+  closeTab(x.dataset.leaf!, +x.dataset.i!);
+});
 
 function splitMenu(btn: Element, lid: string) {
   const l = findLeaf(lid)!;
@@ -1298,6 +1336,7 @@ document.addEventListener('click', async e => {
     case 'split': splitLeaf(t.dataset.leaf!, t.dataset.dir as 'row' | 'col' | 'tab', { k: 'empty' }); break;
     case 'tab': if (!target.closest('[data-act="closetab"]')) showTab(t.dataset.leaf!, +t.dataset.i!); break;
     case 'closetab': e.stopPropagation(); closeTab(t.dataset.leaf!, +t.dataset.i!); break;
+    case 'tabmore': e.stopPropagation(); tabMenu(t, t.dataset.leaf!); break;
     case 'max': maxed = maxed ? null : t.dataset.leaf!; focus = t.dataset.leaf!; renderAll(); break;
     case 'close': closeLeaf(t.dataset.leaf!); break;
     case 'hiveside': {
