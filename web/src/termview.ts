@@ -141,7 +141,9 @@ export class TermView {
       else if (!this.following || Date.now() - this.touched < 10000) { this.following = false; this.resize(); }
     });
     this.ro.observe(this.el);
-    this.connect();
+    // the first connection waits for the view to have its size (tryOpen), so the attach carries
+    // that size: the terminal is resized before its screen is sent, instead of sending the screen
+    // at the size another view left (a phone's, a narrow pane's) and fixing it a moment later
     requestAnimationFrame(() => this.tryOpen());
   }
 
@@ -150,6 +152,7 @@ export class TermView {
     this.term.open(this.el);
     this.opened = true;
     this.resize();
+    if (!this.ws) this.connect();
     if (this.wantFocus) this.term.focus();
   }
 

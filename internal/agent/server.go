@@ -86,6 +86,8 @@ type term struct {
 	// watched mirrors len(subs) without the lock: the emulator's reply reader runs while
 	// runEmu holds emuMu inside emu.Write, so it must never wait for mu.
 	watched atomic.Int32
+	// outAt is when the program last wrote output (UnixNano)
+	outAt atomic.Int64
 	// The emulator runs behind the output path: pump hands it chunks through q so viewers
 	// get output at full speed even when the emulator (about 12 MB/s) falls behind.
 	// emuMu guards emu, dec and osc; pending counts queued ops (Add only under mu).
@@ -650,6 +652,7 @@ loop:
 				}
 				break loop
 			}
+			t.outAt.Store(time.Now().UnixNano())
 			t.mu.Lock()
 			t.pending.Add(1)
 			t.q <- emuOp{data: chunk}
@@ -708,19 +711,33 @@ func (a *agent) collect() {
 	}
 }
 
-func (t *term) resize(cols, rows int) {
+func (t *term) resize(cols, rows int) bool {
 	if cols <= 0 || rows <= 0 || cols > 1000 || rows > 500 {
-		return
+		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.Alive || (cols == t.Cols && rows == t.Rows) {
-		return
+		return false
 	}
 	t.Cols, t.Rows = cols, rows
 	t.pending.Add(1)
 	t.q <- emuOp{cols: cols, rows: rows}
 	_ = t.p.Resize(cols, rows)
+	return true
+}
+
+// redrawn waits (up to half a second) for the program to redraw after a resize: some output
+// after since, then a short quiet spell. A program that does not redraw costs the half second.
+func (t *term) redrawn(since time.Time) {
+	end := since.Add(500 * time.Millisecond)
+	for time.Now().Before(end) {
+		at := t.outAt.Load()
+		if at > since.UnixNano() && time.Since(time.Unix(0, at)) >= 60*time.Millisecond {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // snapshot renders the current state as bytes that rebuild it on a fresh terminal of the
@@ -804,7 +821,11 @@ func (a *agent) attach(st net.Conn, br *bufio.Reader, r Req) {
 		replyErr(st, errors.New("no such terminal"))
 		return
 	}
-	t.resize(r.Cols, r.Rows)
+	// a viewer attaching at another size than the terminal has gets the screen as the program
+	// redraws it for that size, not the old screen squeezed or stretched into it
+	if at := time.Now(); t.resize(r.Cols, r.Rows) {
+		t.redrawn(at)
+	}
 	v := &viewer{ch: make(chan []byte, 1024)}
 	t.mu.Lock()
 	first := t.snapshot()
