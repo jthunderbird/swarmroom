@@ -16,6 +16,7 @@ export interface HostState {
   reachable: boolean; error?: string; noClaude?: boolean; loggedIn: boolean; version?: string; latencyMs: number;
   agent: boolean; // swarmroom's agent there is connected
   agentError?: string; // the agent there stopped answering
+  agentPending?: boolean; // swarmroom just started and is still connecting to the agent there
   toolsKnown?: boolean; // the tool list has been read at least once
   tools?: Tool[]; // coding tools installed on the host, with plan usage when there is some
   sessions: Session[];
@@ -25,7 +26,7 @@ export interface State {
   version: string; hosts: HostState[]; terms: TermInfo[];
   hivewire: { running: boolean; error?: string };
   pad: { version?: string; error?: string };
-  settings: { remoteControlDefault: boolean };
+  settings: { remoteControlDefault: boolean; padSendSubmits?: boolean };
 }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -53,5 +54,5 @@ export const api = {
   testHost: (b: { ssh?: string; id?: string; password?: string }) => call<{ ok: boolean; needsLogin: boolean; error?: string }>('POST', '/api/hosts/test', b),
   addHost: (b: { ssh?: string; id?: string; name?: string; password?: string; mode?: string }) => call<{ id: string }>('POST', '/api/hosts', b),
   delHost: (id: string) => call('DELETE', '/api/hosts?id=' + encodeURIComponent(id)),
-  settings: (b: { remoteControlDefault?: boolean }) => call('PUT', '/api/settings', b),
+  settings: (b: { remoteControlDefault?: boolean; padSendSubmits?: boolean }) => call('PUT', '/api/settings', b),
 };

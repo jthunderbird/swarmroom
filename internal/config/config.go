@@ -16,6 +16,9 @@ type Config struct {
 	Hosts []hosts.Host `json:"hosts"`
 	// RemoteControlDefault is the starting value of the Remote Control switch for new sessions.
 	RemoteControlDefault bool `json:"remoteControlDefault"`
+	// PadSendSubmits makes promptpad's Copy to session press Enter after pasting the prompt, so
+	// it runs at once. Off by default: the prompt waits in the session for you.
+	PadSendSubmits bool `json:"padSendSubmits"`
 }
 
 // Store is a Config plus where it lives.

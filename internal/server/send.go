@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Copy to session: promptpad (loaded with ?host=1&send=1) lists the sessions and sends a block
@@ -69,12 +70,17 @@ func (s *Server) sendTargets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// pasteText wraps text as a bracketed paste ending in a newline, so the program takes it as
-// pasted text (multi-line stays in the prompt box) and does not submit it.
-func pasteText(text string) []byte {
+// pasteText wraps text as a bracketed paste, so the program takes it as pasted text (multi-line
+// stays in the prompt box) and does not submit it. With newline it ends in a newline, which
+// leaves the cursor on a fresh line for more typing.
+func pasteText(text string, newline bool) []byte {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\x1b[201~", "") // the text cannot end the paste early
-	return []byte("\x1b[200~" + strings.TrimRight(text, "\n") + "\n\x1b[201~")
+	text = strings.TrimRight(text, "\n")
+	if newline {
+		text += "\n"
+	}
+	return []byte("\x1b[200~" + text + "\x1b[201~")
 }
 
 func (s *Server) sendText(w http.ResponseWriter, r *http.Request) {
@@ -102,9 +108,19 @@ func (s *Server) sendText(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, errors.New(tgt.Name+" runs outside swarmroom: open it in swarmroom first"))
 		return
 	}
-	if err := s.typeInto(tgt.Term, pasteText(req.Text)); err != nil {
+	submit := s.cfg.Get().PadSendSubmits
+	if err := s.typeInto(tgt.Term, pasteText(req.Text, !submit)); err != nil {
 		fail(w, 500, err)
 		return
+	}
+	if submit {
+		// Enter on its own, a moment after the paste: a program that is still taking the paste
+		// in would treat an Enter inside it as a newline
+		time.Sleep(150 * time.Millisecond)
+		if err := s.typeInto(tgt.Term, []byte("\r")); err != nil {
+			fail(w, 500, err)
+			return
+		}
 	}
 	writeJSON(w, map[string]bool{"ok": true})
 }

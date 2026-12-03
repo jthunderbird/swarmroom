@@ -407,9 +407,13 @@ function sessionMode(v: Extract<View, { k: 'session' }>): string {
   if (s.ui === 'loggedout') return 'loggedout';
   if (s.held) return 'held';
   if (!s.running) return 'stale';
+  // just after swarmroom starts, a session it holds looks like one running elsewhere until the agent answers
+  if (s.kind !== 'background' && h?.agentPending) return 'loading';
   if (s.kind !== 'background') return 'external';
   return 'attach';
 }
+/** An agent terminal (a.<host>.<id>) whose host's agent swarmroom is still connecting to. */
+const termPending = (id: string) => id.startsWith('a.') && !!hostOf(id.slice(2, id.lastIndexOf('.')))?.agentPending;
 function bodyKey(v: View): string {
   switch (v.k) {
     case 'session': {
@@ -417,7 +421,7 @@ function bodyKey(v: View): string {
       const t = s ? takeovers.get(takeKey(s.host, s.sessionId)) : undefined;
       return `s|${v.host}|${v.id}|${sessionMode(v)}|${heldTerm(v.host, v.id, s) ?? ''}|${t ? t.state + (t.msg ?? '') : ''}`;
     }
-    case 'term': return `t|${v.id}|${termOf(v.id) ? 'ok' : S ? 'gone' : 'loading'}`;
+    case 'term': return `t|${v.id}|${termOf(v.id) ? 'ok' : S && !termPending(v.id) ? 'gone' : 'loading'}`;
     case 'pad': return 'pad';
     case 'files': return `f|${v.host}`;
     case 'browser': return `w|${v.id}|${v.host ?? 'local'}`;
@@ -599,6 +603,8 @@ function makeBody(l: Leaf, key: string): Body {
         el.insertAdjacentHTML('beforeend', card('Connection lost', 'swarmroom cannot reach this terminal any more.', `<button class="btn primary" data-act="reattach" data-leaf="${l.id}">${ic('refresh', 'sm')} Reconnect</button>`));
       };
       el.prepend(b.tv.el);
+    } else if (termPending(v.id)) {
+      loader(el, 'Connecting…');
     } else if (S && v.host && hostOf(v.host)?.reachable) {
       // swarmroom restarted (terminals live in its process): open a new shell in the same place
       loader(el, `Reopening a terminal on ${hostOf(v.host)?.name ?? v.host}…`);
@@ -1227,11 +1233,18 @@ function settings() {
     <div class="toggle"><div class="t"><b>${ic('rc', 'sm')} Remote Control for new sessions</b><small>Default on. Each new session can still opt out.</small></div><button class="sw ${rc ? 'on' : ''}" id="stRc"></button></div>
     <div class="toggle"><div class="t"><b>${ic('hive', 'sm')} Hivewire</b><small>${S?.hivewire.running ? 'Built in and running.' : esc(S?.hivewire.error || 'Not running.')}</small></div></div>
     <div class="toggle"><div class="t"><b>${ic('pad', 'sm')} Promptpad</b><small>${S?.pad.version ? 'Built in, version ' + esc(S.pad.version) + '. Follows the swarmroom theme.' : esc(S?.pad.error || 'Downloading…')}</small></div></div>
+    <div class="toggle"><div class="t"><b>${ic('send', 'sm')} Copy to session runs the prompt</b><small>Default off: the prompt waits in the session until you press Enter. On: it is sent at once.</small></div><button class="sw ${S?.settings.padSendSubmits ? 'on' : ''}" id="stSend"></button></div>
   </div><footer><button class="btn primary" data-close>Done</button></footer></div>`);
   $('#stRc')!.onclick = async () => {
     const on = !$('#stRc')!.classList.contains('on');
     $('#stRc')!.classList.toggle('on', on);
     await api.settings({ remoteControlDefault: on }).catch(e => toast(errMsg(e), 'err'));
+    poll();
+  };
+  $('#stSend')!.onclick = async () => {
+    const on = !$('#stSend')!.classList.contains('on');
+    $('#stSend')!.classList.toggle('on', on);
+    await api.settings({ padSendSubmits: on }).catch(e => toast(errMsg(e), 'err'));
     poll();
   };
   ($('#veil [data-close]') as HTMLElement).onclick = closeVeil;

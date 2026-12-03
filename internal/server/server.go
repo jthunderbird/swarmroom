@@ -297,6 +297,9 @@ type hostState struct {
 	Agent bool `json:"agent"`
 	// AgentError says the agent there stopped answering (terminals and sessions there hang).
 	AgentError string `json:"agentError,omitempty"`
+	// AgentPending: swarmroom just started and is still connecting to the agent there, so the
+	// terminals it holds are not known yet (a session in one would look like it runs elsewhere).
+	AgentPending bool `json:"agentPending,omitempty"`
 }
 
 // withHeld fills in which sessions run in a terminal of swarmroom's agent (m: pid -> terminal).
@@ -332,7 +335,8 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		h.Password = "" // never sent to the browser
 		low := strings.ToLower(snap.Error)
 		needs := !snap.Reachable && ok && (strings.Contains(low, "permission denied") || strings.Contains(low, "authentication"))
-		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok, Agent: s.connectedAgent(h.ID) != nil, AgentError: agentError(h.ID), Tools: nonNil(s.tools[h.ID]), ToolsKnown: toolsKnown})
+		pending := !agentsOff() && s.connectedAgent(h.ID) == nil && agentError(h.ID) == "" && (snap.Reachable || h.Local()) && time.Since(serverStart) < 90*time.Second
+		hs = append(hs, hostState{AgentPending: pending, Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok, Agent: s.connectedAgent(h.ID) != nil, AgentError: agentError(h.ID), Tools: nonNil(s.tools[h.ID]), ToolsKnown: toolsKnown})
 	}
 	s.mu.Unlock()
 	terms := append(s.terms.List(), aterms...)
@@ -344,9 +348,11 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		"terms":    terms,
 		"hivewire": s.hive.Status(),
 		"pad":      s.pad.Status(),
-		"settings": map[string]any{"remoteControlDefault": c.RemoteControlDefault},
+		"settings": map[string]any{"remoteControlDefault": c.RemoteControlDefault, "padSendSubmits": c.PadSendSubmits},
 	})
 }
+
+var serverStart = time.Now()
 
 func decode(r *http.Request, v any) error {
 	r.Body = http.MaxBytesReader(nil, r.Body, 1<<20)
@@ -836,6 +842,7 @@ func (s *Server) delHost(w http.ResponseWriter, r *http.Request) {
 func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RemoteControlDefault *bool `json:"remoteControlDefault"`
+		PadSendSubmits       *bool `json:"padSendSubmits"`
 	}
 	if err := decode(r, &req); err != nil {
 		fail(w, 400, err)
@@ -844,6 +851,9 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	_ = s.cfg.Update(func(c *config.Config) {
 		if req.RemoteControlDefault != nil {
 			c.RemoteControlDefault = *req.RemoteControlDefault
+		}
+		if req.PadSendSubmits != nil {
+			c.PadSendSubmits = *req.PadSendSubmits
 		}
 	})
 	writeJSON(w, map[string]bool{"ok": true})
