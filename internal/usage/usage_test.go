@@ -137,3 +137,30 @@ func TestContexts(t *testing.T) {
 		t.Fatal("environment overrides ignored")
 	}
 }
+
+func TestClaudeWindow(t *testing.T) {
+	none := map[string]bool{}
+	for _, c := range []struct {
+		model string
+		used  int64
+		oneM  map[string]bool
+		want  int64
+	}{
+		{"claude-opus-5-5", 1000, none, 400000},
+		{"claude-sonnet-5-5", 1000, none, 400000},
+		{"claude-fable-5-2", 1000, none, 400000},
+		{"claude-haiku-5-5", 1000, none, 200000},
+		{"claude-opus-4-6", 1000, none, 200000},
+		{"claude-3-5-sonnet-20241022", 1000, none, 200000},
+		{"claude-opus-5-5", 450000, none, 1000000},
+		{"claude-opus-5-5[1m]", 1000, none, 1000000},
+		{"claude-opus-5-5", 1000, map[string]bool{"opus": true}, 1000000},
+		{"claude-sonnet-5-5", 1000, map[string]bool{"opus": true}, 400000},
+		{"claude-sonnet-5-5", 1000, map[string]bool{"*": true}, 1000000},
+		{"claude-haiku-5-5", 1000, map[string]bool{"*": true}, 200000},
+	} {
+		if got := claudeWindow(c.model, c.used, c.oneM); got != c.want {
+			t.Errorf("claudeWindow(%q, %d, %v) = %d, want %d", c.model, c.used, c.oneM, got, c.want)
+		}
+	}
+}

@@ -10,7 +10,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -73,10 +75,11 @@ func clampPct(p float64) float64 {
 }
 
 // claudeContexts reads the newest transcripts in <config>/projects/*/*.jsonl. The context in use
-// is the last reply's input, cache read and cache write tokens. The window is 200,000 tokens, or
-// 1,000,000 for a model named with 1m or a session already past 200,000.
+// is the last reply's input, cache read and cache write tokens; the window comes from the reply's
+// model (claudeWindow), since Claude Code writes the window size nowhere on disk.
 func claudeContexts() []Ctx {
 	var out []Ctx
+	oneM := claude1M()
 	for _, f := range recentFiles(filepath.Join(claudeDir(), "projects", "*", "*.jsonl"), recentCtx, 14*24*time.Hour) {
 		var used int64
 		var model string
@@ -107,12 +110,77 @@ func claudeContexts() []Ctx {
 		if used == 0 {
 			continue
 		}
-		window := int64(200000)
-		if used > 200000 || strings.Contains(strings.ToLower(model), "1m") {
-			window = 1000000
-		}
+		window := claudeWindow(model, used, oneM)
 		st, _ := os.Stat(f)
 		out = append(out, Ctx{ID: strings.TrimSuffix(filepath.Base(f), ".jsonl"), Pct: clampPct(float64(used) / float64(window) * 100), At: st.ModTime().Unix()})
+	}
+	return out
+}
+
+var familyRe = regexp.MustCompile(`(opus|sonnet|fable|haiku)-(\d{1,2})(?:[^0-9]|$)`)
+
+// claudeWindow is the context window of a Claude model, as Claude Code uses it: 400,000 tokens
+// for Opus, Sonnet and Fable 5 and later, 200,000 for Haiku and older models. 1,000,000 when the
+// model is named with 1m, when Claude Code is set to the 1M version of its family (oneM: "opus",
+// "sonnet", "fable", or "*" for any), or when the session already uses more than the base window.
+func claudeWindow(model string, used int64, oneM map[string]bool) int64 {
+	m := strings.ToLower(model)
+	family, major := "", 0
+	if g := familyRe.FindStringSubmatch(m); g != nil {
+		family = g[1]
+		major, _ = strconv.Atoi(g[2])
+	}
+	window := int64(200000)
+	if family != "haiku" && family != "" && major >= 5 {
+		window = 400000
+	}
+	can1M := family == "opus" || family == "sonnet" || family == "fable"
+	if strings.Contains(m, "1m") || used > window || (can1M && (oneM[family] || oneM["*"])) {
+		window = 1000000
+	}
+	return window
+}
+
+// claude1M reads which model families Claude Code is set to run with the 1M context window: a
+// model setting or model variable ending in [1m], in the user's settings or this environment.
+func claude1M() map[string]bool {
+	var vals []string
+	keys := []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL"}
+	for _, k := range keys {
+		vals = append(vals, os.Getenv(k))
+	}
+	for _, f := range []string{"settings.json", "settings.local.json"} {
+		b, err := os.ReadFile(filepath.Join(claudeDir(), f))
+		if err != nil {
+			continue
+		}
+		var st struct {
+			Model string            `json:"model"`
+			Env   map[string]string `json:"env"`
+		}
+		if json.Unmarshal(b, &st) != nil {
+			continue
+		}
+		vals = append(vals, st.Model)
+		for _, k := range keys {
+			vals = append(vals, st.Env[k])
+		}
+	}
+	out := map[string]bool{}
+	for _, v := range vals {
+		v = strings.ToLower(v)
+		if !strings.Contains(v, "[1m]") {
+			continue
+		}
+		hit := false
+		for _, f := range []string{"opus", "sonnet", "fable"} {
+			if strings.Contains(v, f) {
+				out[f], hit = true, true
+			}
+		}
+		if !hit {
+			out["*"] = true // "default[1m]" and the like
+		}
 	}
 	return out
 }
