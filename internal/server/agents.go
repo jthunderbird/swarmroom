@@ -680,8 +680,44 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 			}
 		}
 		if err != nil {
+			if s.heldAlive(host, aid) {
+				// the stream broke but the terminal lives on: its agent was upgraded or restarted
+				// (often by another swarmroom sharing it). The viewer reconnects.
+				ws.Close(websocket.StatusServiceRestart, "agent restarted")
+				return
+			}
 			ws.Close(websocket.StatusNormalClosure, "exited")
 			return
 		}
 	}
+}
+
+// heldAlive tells whether the agent terminal aid on host still runs, asking the host's agent
+// (reconnecting to it if needed) for up to 10 s. When that cannot be told it says yes: a viewer
+// that reconnects in vain shows "connection lost", which is better than a false "session ended".
+func (s *Server) heldAlive(host, aid string) bool {
+	h, ok := s.host(host)
+	if !ok {
+		return false
+	}
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(500 * time.Millisecond) {
+		c := s.connectedAgent(host)
+		if c == nil {
+			c, _ = s.agentFor(h)
+		}
+		if c == nil {
+			continue
+		}
+		list, err := c.List()
+		if err != nil {
+			continue
+		}
+		for _, i := range list {
+			if i.ID == aid {
+				return i.Alive
+			}
+		}
+		return false
+	}
+	return true
 }
