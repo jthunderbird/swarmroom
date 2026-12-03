@@ -16,7 +16,7 @@ One window for the AI coding agents you run: Claude Code, Codex, OpenCode and om
 | Linux | `swarmroom-linux-amd64` or `-arm64` | `chmod +x` it and run it. `--install-launcher` adds it to your application menu. |
 | macOS (Apple silicon) | `swarmroom-darwin-arm64` | `chmod +x` it and run it. `--install-launcher` makes `~/Applications/swarmroom.app`. |
 
-On Windows swarmroom opens in its own window (WebView2, the Edge engine that comes with Windows 10 and 11), with the title bar in the theme's colors; closing the window stops swarmroom (sessions keep running). On Linux and macOS it needs Chrome or Edge for its window. Install the agent tools you want to use as you normally do. promptpad and hivewire are built in.
+On Windows swarmroom opens in its own window (WebView2, the Edge engine that comes with Windows 10 and 11) with no Windows title bar: swarmroom's own top bar (search, new session, theme) is the title bar, with the window buttons at its right; closing the window stops swarmroom (sessions keep running). On Linux and macOS it needs Chrome or Edge for its window. Install the agent tools you want to use as you normally do. promptpad and hivewire are built in.
 
 ## What you get
 

@@ -24,7 +24,8 @@ input,select,textarea{font:inherit;color:inherit}
 .ic{width:16px;height:16px;flex:none}
 .ic.sm{width:14px;height:14px}.ic.xs{width:12px;height:12px}.ic.lg{width:18px;height:18px}
 kbd{font:500 10.5px var(--mono);color:var(--muted);border:1px solid var(--border2);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--elev)}
-#app{display:flex;height:100vh;height:100dvh}
+body{display:flex;flex-direction:column;height:100vh;height:100dvh}
+#app{display:flex;flex:1;min-height:0}
 
 /* ---------- sidebar ---------- */
 #side{width:288px;flex:none;background:var(--side);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
@@ -134,9 +135,23 @@ kbd{font:500 10.5px var(--mono);color:var(--muted);border:1px solid var(--border
 
 /* ---------- main ---------- */
 #main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
-#topbar{height:46px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--border);background:var(--side)}
-#topbar .crumb{display:flex;align-items:center;gap:8px;color:var(--muted);min-width:0}
-#topbar .crumb b{color:var(--text);font-weight:600}
+#topbar{height:40px;flex:none;display:flex;align-items:center;gap:6px;padding:0 8px 0 12px;border-bottom:1px solid var(--border);background:var(--side);user-select:none}
+#topbar .brandbtn{flex:none;display:flex;align-items:center;gap:8px;padding:4px 6px;border-radius:7px}
+#topbar .brandbtn:hover{background:var(--hover)}
+#topbar .brandbtn b{font-weight:650;letter-spacing:-.01em;font-size:13.5px}
+#topbar .logo{width:22px;height:22px;border-radius:6px}
+#topbar .crumb{display:flex;align-items:center;gap:8px;color:var(--muted);min-width:0;overflow:hidden;white-space:nowrap}
+#topbar .crumb .sep{color:var(--faint)}
+#topbar .crumb .nm{color:var(--text);font-weight:550;overflow:hidden;text-overflow:ellipsis}
+#topbar .crumb .cwd{color:var(--faint);overflow:hidden;text-overflow:ellipsis;font-size:12px}
+#topbar .topsearch{flex:0 1 420px;height:28px}
+/* swarmroom's own window (Windows): the bar is the title bar, with the window buttons at its right edge */
+#topbar.native{padding-right:0}
+.winctl{display:flex;align-self:stretch;margin-left:6px}
+.winctl button{width:46px;display:grid;place-items:center;color:var(--muted);transition:background .1s,color .1s}
+.winctl button:hover{background:var(--hover);color:var(--text)}
+.winctl button.close:hover{background:#c42b1c;color:#fff}
+.winctl svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1}
 #topbar .sp{flex:1}
 .seg{display:flex;border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .seg button{padding:5px 9px;color:var(--muted);display:flex;align-items:center;gap:6px;font-size:12px}
@@ -404,7 +419,7 @@ select.hivehost{margin-left:8px;background:var(--panel);border:1px solid var(--b
   body.drawer #side{transform:none}
   body.drawer #scrim{display:block;position:fixed;inset:0;z-index:44;background:rgba(5,7,12,.5)}
   #menuBtn{display:grid}
-  #topbar .seg,.hide-narrow{display:none!important}
+  #topbar .seg,.hide-narrow,#topbar .topsearch kbd{display:none!important}
   #stage{padding:4px}
   .split.row>.gutter{width:6px}.split.col>.gutter{height:6px}
   .phead{padding-left:8px}

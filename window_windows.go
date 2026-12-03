@@ -13,15 +13,36 @@ import (
 // On Windows the UI opens in swarmroom's own window: a WebView2 (the Edge engine that comes
 // with Windows 10 and 11) in a window this process owns. Closing it ends swarmroom for sure
 // (an Edge or Chrome app window could be handed to a browser process already running in the
-// background, and then swarmroom never saw it close), and swarmroom colors the title bar to
-// match the theme, which a page in a browser's app window cannot do.
+// background, and then swarmroom never saw it close).
+//
+// The window has no Windows title bar: the page draws its own (swarmroom's top bar, in the
+// theme, with search and the theme toggle on it, like VS Code or Discord). The page moves,
+// maximizes, minimizes and closes the window through the swarmroomWindow binding; the side and
+// bottom edges stay Windows' own resize borders, and the top edge resizes through the page too.
 
 var (
-	dwmapi                = syscall.NewLazyDLL("dwmapi.dll")
-	dwmSetWindowAttribute = dwmapi.NewProc("DwmSetWindowAttribute")
-	user32                = syscall.NewLazyDLL("user32.dll")
-	showWindow            = user32.NewProc("ShowWindow")
-	setForegroundWindow   = user32.NewProc("SetForegroundWindow")
+	user32              = syscall.NewLazyDLL("user32.dll")
+	showWindow          = user32.NewProc("ShowWindow")
+	setForegroundWindow = user32.NewProc("SetForegroundWindow")
+	setWindowLongPtr    = user32.NewProc("SetWindowLongPtrW")
+	callWindowProc      = user32.NewProc("CallWindowProcW")
+	setWindowPos        = user32.NewProc("SetWindowPos")
+	isZoomed            = user32.NewProc("IsZoomed")
+	isIconic            = user32.NewProc("IsIconic")
+	releaseCapture      = user32.NewProc("ReleaseCapture")
+	postMessage         = user32.NewProc("PostMessageW")
+)
+
+const (
+	wmClose         = 0x0010
+	wmNCCalcSize    = 0x0083
+	wmNCLButtonDown = 0x00A1
+	htCaption       = 2
+	htTop           = 12
+	swMaximize      = 3
+	swMinimize      = 6
+	swRestore       = 9
+	gwlpWndProc     = ^uintptr(3) // -4
 )
 
 // newWindow opens the window on url. It must run on the thread that then calls Run. nil means
@@ -39,48 +60,76 @@ func newWindow(url string) webview2.WebView {
 		return nil
 	}
 	hwnd := uintptr(w.Window())
-	// the page reports its theme (main.ts paintTitleBar) on load and on every toggle
-	_ = w.Bind("swarmroomTitleBar", func(dark bool, color string) { paintCaption(hwnd, dark, color) })
+	dropCaption(hwnd)
+	// bindings run on the window's thread (WebView2 delivers the page's messages there)
+	_ = w.Bind("swarmroomWindow", func(op string) bool {
+		maxed := zoomed(hwnd)
+		switch op {
+		case "drag", "top":
+			ht := uintptr(htCaption)
+			if op == "top" {
+				if maxed {
+					return maxed
+				}
+				ht = htTop
+			}
+			releaseCapture.Call()
+			postMessage.Call(hwnd, wmNCLButtonDown, ht, 0)
+		case "min":
+			showWindow.Call(hwnd, swMinimize)
+		case "max":
+			if maxed {
+				showWindow.Call(hwnd, swRestore)
+			} else {
+				showWindow.Call(hwnd, swMaximize)
+			}
+			return !maxed
+		case "close":
+			postMessage.Call(hwnd, wmClose, 0, 0)
+		}
+		return maxed
+	})
 	w.Navigate(url)
 	return w
 }
 
-// paintCaption colors the window's title bar: dark or light (Windows 10 1809 and later), and
-// the exact color with a matching text color (Windows 11; ignored by Windows 10).
-func paintCaption(hwnd uintptr, dark bool, color string) {
-	const (
-		dwmwaUseImmersiveDarkModeOld = 19
-		dwmwaUseImmersiveDarkMode    = 20
-		dwmwaCaptionColor            = 35
-		dwmwaTextColor               = 36
-	)
-	set := func(attr uintptr, v uint32) uintptr {
-		r, _, _ := dwmSetWindowAttribute.Call(hwnd, attr, uintptr(unsafe.Pointer(&v)), 4)
-		return r
-	}
-	var on uint32
-	if dark {
-		on = 1
-	}
-	if set(dwmwaUseImmersiveDarkMode, on) != 0 {
-		set(dwmwaUseImmersiveDarkModeOld, on)
-	}
-	if c, ok := colorRef(color); ok {
-		set(dwmwaCaptionColor, c)
-		text := uint32(0x00202020)
-		if dark {
-			text = 0x00e8e8e8
+func zoomed(hwnd uintptr) bool { r, _, _ := isZoomed.Call(hwnd); return r != 0 }
+
+type rect struct{ left, top, right, bottom int32 }
+
+var oldProc uintptr
+
+// dropCaption removes the title bar and keeps the rest of the frame: the client area starts at
+// the window's top edge, while the side and bottom resize borders (and the shadow, snapping and
+// rounded corners) stay Windows' own. A maximized window keeps a top inset as wide as the side
+// border, since Windows pushes that much of a maximized window off the screen.
+func dropCaption(hwnd uintptr) {
+	proc := syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
+		if msg == wmNCCalcSize && wp != 0 {
+			r := *(**rect)(unsafe.Pointer(&lp)) // NCCALCSIZE_PARAMS starts with the proposed window rect
+			top, left := r.top, r.left
+			res, _, _ := callWindowProc.Call(oldProc, h, msg, wp, lp)
+			r.top = top
+			if zoomed(h) {
+				r.top += r.left - left
+			}
+			return res
 		}
-		set(dwmwaTextColor, text)
-	}
+		res, _, _ := callWindowProc.Call(oldProc, h, msg, wp, lp)
+		return res
+	})
+	oldProc, _, _ = setWindowLongPtr.Call(hwnd, gwlpWndProc, proc)
+	const swpFrameChanged, swpNoMove, swpNoSize, swpNoZOrder = 0x0020, 0x0002, 0x0001, 0x0004
+	setWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpFrameChanged|swpNoMove|swpNoSize|swpNoZOrder)
 }
 
 // raise brings the window to the front (restoring it if minimized).
 func raise(w webview2.WebView) {
 	w.Dispatch(func() {
 		h := uintptr(w.Window())
-		const swRestore = 9
-		showWindow.Call(h, swRestore)
+		if r, _, _ := isIconic.Call(h); r != 0 {
+			showWindow.Call(h, swRestore)
+		}
 		setForegroundWindow.Call(h)
 	})
 }
