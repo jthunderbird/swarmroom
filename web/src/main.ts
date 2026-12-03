@@ -267,6 +267,8 @@ const errMsg = (e: unknown) => esc((e as Error)?.message ?? e);
 const HARNESS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', omp: 'omp' };
 const agentName = (s?: Session | null) => HARNESS[s?.harness ?? 'claude'];
 function rcState(s: Session) { return !s.rc ? (s.running ? 'off' : 'off') : 'live'; }
+// promptpad (in a frame of this page) shows these marks in its Copy to session list
+(window as unknown as { swarmroomLogo: (id: string) => string }).swarmroomLogo = (id) => logo(id);
 /** Which tool a session is, as its mark; hover for the name. */
 const toolMark = (s: Session) => `<span class="toolmark" title="${esc(agentName(s))}">${logo(s.harness ?? 'claude')}</span>`;
 function rcPill(s: Session) {
