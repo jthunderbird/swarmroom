@@ -16,6 +16,7 @@ export interface HostState {
   reachable: boolean; error?: string; noClaude?: boolean; loggedIn: boolean; version?: string; latencyMs: number;
   agent: boolean; // swarmroom's agent there is connected
   agentError?: string; // the agent there stopped answering
+  toolsKnown?: boolean; // the tool list has been read at least once
   tools?: Tool[]; // coding tools installed on the host, with plan usage when there is some
   sessions: Session[];
 }

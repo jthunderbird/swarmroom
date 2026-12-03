@@ -291,6 +291,8 @@ type hostState struct {
 	Polled bool `json:"polled"`
 	// Tools are the coding tools installed on the host (Claude Code, Codex, ...) and their plan usage.
 	Tools []usage.Tool `json:"tools"`
+	// ToolsKnown says Tools has been read: an empty list then means no coding tool is installed.
+	ToolsKnown bool `json:"toolsKnown"`
 	// Agent is true when swarmroom's agent there is connected (remote hivewire needs it).
 	Agent bool `json:"agent"`
 	// AgentError says the agent there stopped answering (terminals and sessions there hang).
@@ -325,11 +327,12 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		if m := held[h.ID]; len(m) > 0 {
 			snap.Sessions = withHeld(snap.Sessions, m)
 		}
+		_, toolsKnown := s.tools[h.ID]
 		auth := h.Auth()
 		h.Password = "" // never sent to the browser
 		low := strings.ToLower(snap.Error)
 		needs := !snap.Reachable && ok && (strings.Contains(low, "permission denied") || strings.Contains(low, "authentication"))
-		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok, Agent: s.connectedAgent(h.ID) != nil, AgentError: agentError(h.ID), Tools: nonNil(s.tools[h.ID])})
+		hs = append(hs, hostState{Host: h, Auth: auth, NeedsLogin: needs, Local: h.Local(), Snapshot: snap, Polled: ok, Agent: s.connectedAgent(h.ID) != nil, AgentError: agentError(h.ID), Tools: nonNil(s.tools[h.ID]), ToolsKnown: toolsKnown})
 	}
 	s.mu.Unlock()
 	terms := append(s.terms.List(), aterms...)

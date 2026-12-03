@@ -297,19 +297,36 @@ function sessionItem(s: Session) {
     </div>
   </div>`;
 }
+const SUPPORTED = 'Claude Code, Codex, OpenCode, omp';
+/** No supported coding tool at all on the host (Claude Code missing alone is fine). */
+const noTools = (h: HostState) => !!h.noClaude && !!h.toolsKnown && !(h.tools ?? []).length;
 function hostHead(h: HostState) {
   const ok = h.reachable, lat = !h.polled ? '…' : !ok ? 'offline' : h.local ? '' : h.latencyMs + ' ms';
-  const warn = h.noClaude ? 'claude not found' : ok && !h.loggedIn ? 'logged out' : '';
+  const warn = noTools(h) ? 'no coding tools' : ok && !h.noClaude && !h.loggedIn ? 'logged out' : '';
+  const warnTip = noTools(h) ? `None of the supported coding tools (${SUPPORTED}) is installed on ${h.name}.` : 'Claude Code is not signed in on this host.';
   const login = h.needsLogin ? `<button class="badge loggedout" data-act="hostlogin" data-id="${esc(h.id)}" title="${esc(h.error || '')}">${ic('login', 'xs')} log in</button>` : '';
   return `<div class="hosthead" data-act="togglehost" data-id="${esc(h.id)}" title="${esc(h.error || h.ssh || 'this computer')}">${ic('chev', 'xs chev')}${ic(h.local ? 'laptop' : 'server', 'sm')}
     <span class="nm">${esc(h.name)}</span><span class="hdot ${ok || !h.polled ? '' : 'down'}"></span>
-    ${warn ? `<span class="badge loggedout" style="margin-left:4px">${warn}</span>` : ''}
+    ${warn ? `<span class="badge loggedout" style="margin-left:4px" title="${esc(warnTip)}">${warn}</span>` : ''}
     ${login}
     ${h.agentError ? `<span class="badge loggedout" style="margin-left:4px" title="${esc(h.agentError)}">agent not answering</span>` : ''}
     <span class="lat ${ok || !h.polled ? '' : 'bad'}">${lat}</span>
     <button class="iconbtn add" data-act="files" data-host="${esc(h.id)}" title="Browse files on ${esc(h.name)}">${ic('folder', 'xs')}</button>
     <button class="iconbtn add" data-act="newsession" data-host="${esc(h.id)}" title="New session on ${esc(h.name)}">${ic('plus', 'xs')}</button>
     <button class="iconbtn add" data-act="hmenu" data-id="${esc(h.id)}" title="Host actions">${ic('more', 'xs')}</button></div>`;
+}
+function hostBlock(h: HostState) {
+  return `<div class="host ${closedHosts.has(h.id) ? 'closed' : ''}">${hostHead(h)}
+    <div class="items">${h.sessions.map(sessionItem).join('') || `<div class="none">${h.polled ? (h.reachable ? 'No sessions' : esc(h.error || 'unreachable')) : 'Checking…'}</div>`}</div></div>`;
+}
+/** This computer under "Local", then the SSH hosts under "Hosts" (where you add one). */
+function hostGroups() {
+  const hs = S?.hosts ?? [];
+  const local = hs.filter(h => h.local), remote = hs.filter(h => !h.local);
+  return `<div class="grp"><span>Local</span><i></i></div>
+    ${local.map(hostBlock).join('')}
+    <div class="grp"><span>Hosts</span><i></i><button class="iconbtn" data-act="addhost" title="Add SSH host">${ic('plus', 'xs')}</button></div>
+    ${remote.map(hostBlock).join('') || `<div class="none" style="padding-left:14px">No SSH hosts · <a href="#" data-act="addhost">Add host</a></div>`}`;
 }
 /** Time until a usage window resets: 3h12m, 2d4h. */
 function until(at: number) {
@@ -368,10 +385,7 @@ function renderSide() {
         ${c('waiting') ? `<i><span class="sdot waiting mini"></span>${c('waiting')} needs you</i>` : ''}
         ${problems ? `<i><span class="sdot loggedout mini"></span>${problems} problem${problems > 1 ? 's' : ''}</i>` : ''}
       </div>
-      ${(S?.hosts ?? []).map(h => `<div class="host ${closedHosts.has(h.id) ? 'closed' : ''}">${hostHead(h)}
-        <div class="items">${h.sessions.map(sessionItem).join('') || `<div class="none">${h.polled ? (h.reachable ? 'No sessions' : esc(h.error || 'unreachable')) : 'Checking…'}</div>`}</div></div>`).join('')}
-      <div class="sec">Hosts<span class="sp"></span><button class="iconbtn" data-act="addhost" title="Add SSH host">${ic('plus', 'sm')}</button></div>
-      <div class="none" style="padding-left:14px">${(S?.hosts.length ?? 1) - 1} SSH host${(S?.hosts.length ?? 1) - 1 === 1 ? '' : 's'} · <a href="#" data-act="addhost">Add host</a></div>
+      ${hostGroups()}
     </div>
     <div class="sidefoot">
       ${toolsPanel()}
@@ -1001,7 +1015,7 @@ function newSession(prompt = '', hostId?: string) {
     <header><h2>New session</h2><p>Starts a coding agent on the host you pick. It runs in swarmroom's agent there, so it keeps running when swarmroom or this page closes.</p></header>
     <div class="mb">
       <div class="field"><label>Agent</label><div class="seg harnesspick">${Object.entries(HARNESS).map(([k, v]) => `<button data-hn="${k}" class="${k === harness ? 'on' : ''}">${esc(v)}</button>`).join('')}</div></div>
-      <div class="field"><label>Host</label><div class="hostpick">${hostsList.map(h => `<button data-h="${esc(h.id)}" class="${h.id === host ? 'on' : ''}" ${h.reachable ? '' : 'disabled'}>${ic(h.local ? 'laptop' : 'server', 'sm')}<b>${esc(h.name)}</b><small>${h.reachable ? (h.noClaude ? 'no claude' : h.local ? 'local' : h.latencyMs + ' ms') : 'offline'}</small></button>`).join('')}</div></div>
+      <div class="field"><label>Host</label><div class="hostpick">${hostsList.map(h => `<button data-h="${esc(h.id)}" class="${h.id === host ? 'on' : ''}" ${h.reachable ? '' : 'disabled'}>${ic(h.local ? 'laptop' : 'server', 'sm')}<b>${esc(h.name)}</b><small>${h.reachable ? (noTools(h) ? 'no coding tools' : h.local ? 'local' : h.latencyMs + ' ms') : 'offline'}</small></button>`).join('')}</div></div>
       <div class="two"><div class="field"><label>Folder</label><input class="input" id="nsDir" value="${esc(f?.cwd || recent[0] || '~')}" list="nsDirs"><datalist id="nsDirs">${recent.map(d => `<option value="${esc(d)}">`).join('')}</datalist></div>
       <div class="field"><label>Name</label><input class="input" id="nsName" placeholder="optional"></div></div>
       <div class="two"><div class="field cl-only"><label>Model</label><select class="input" id="nsModel"><option value="">Default</option><option value="opus">Opus</option><option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="fable">Fable</option></select></div>
