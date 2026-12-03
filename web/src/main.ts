@@ -368,8 +368,6 @@ function renderSide() {
   const problems = c('loggedout') + c('offline');
   const hw = S?.hivewire;
   side.innerHTML = `
-    <div class="brand"><button class="brandbtn" data-act="home" title="Home workspace"><img class="logo" src="swarmroom.png" alt=""><b>swarmroom</b></button><span class="sp"></span>
-      <button class="iconbtn" data-act="theme" title="Toggle theme">${ic(theme === 'dark' ? 'sun' : 'moon')}</button></div>
     <div class="apps">
       <button class="appbtn pad ${full === 'pad' ? 'on' : ''}" data-act="full" data-app="pad">
         <span class="glyph">${ic('pad', 'lg')}</span><span class="t"><b>Promptpad</b><small>${esc(S?.pad.error || 'your unsent prompts')}</small></span><kbd>Alt P</kbd></button>
@@ -859,12 +857,43 @@ function setFocus(id: string) {
 // ================= top + status bars =================
 function renderTop() {
   const s = focusedSession();
+  const ctl = winCtl ? `<div class="winctl">
+      <button data-act="win" data-op="min" title="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
+      <button data-act="win" data-op="max" title="${winMaxed ? 'Restore' : 'Maximize'}">${winMaxed
+        ? '<svg viewBox="0 0 10 10"><path d="M2.5 2.5V.5h7v7h-2"/><rect x=".5" y="2.5" width="7" height="7"/></svg>'
+        : '<svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9"/></svg>'}</button>
+      <button data-act="win" data-op="close" class="close" title="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></button></div>` : '';
+  $('#topbar')!.classList.toggle('native', !!winCtl);
   $('#topbar')!.innerHTML = `
     <button class="iconbtn" id="menuBtn" data-act="drawer">${ic('menu')}</button>
-    <div class="crumb">${ic('layout', 'sm')}<span class="hide-narrow">${s ? esc(s.name) : 'swarmroom'}</span>
-      ${s ? `<span class="hide-narrow" style="color:var(--faint)">${esc(s.cwd)}</span>` : ''}</div>
+    <button class="brandbtn" data-act="home" title="Home workspace"><img class="logo" src="swarmroom.png" alt=""><b>swarmroom</b></button>
+    <div class="crumb hide-narrow">${s ? `<span class="sep">/</span><span class="nm">${esc(s.name)}</span><span class="cwd">${esc(s.cwd)}</span>` : ''}</div>
+    <span class="sp"></span>
     <button class="topsearch" data-act="palette" title="Search sessions, open things, run commands">${ic('search', 'sm')}<span>Search sessions, run a command…</span><kbd>Ctrl ⇧ K</kbd></button>
-    <button class="btn primary" data-act="newsession">${ic('plus', 'sm')}<span class="hide-narrow">New session</span></button>`;
+    <span class="sp"></span>
+    <button class="iconbtn" data-act="newsession" title="New session">${ic('plus')}</button>
+    <button class="iconbtn" data-act="theme" title="Toggle theme">${ic(theme === 'dark' ? 'sun' : 'moon')}</button>
+    ${ctl}`;
+}
+/** swarmroom's own window (Windows): the page is the title bar, so it moves, sizes and closes the
+ *  window through this binding. Elsewhere (a browser, an app window with its own title bar) it is absent. */
+const winCtl = (window as unknown as { swarmroomWindow?: (op: string) => Promise<boolean> }).swarmroomWindow;
+let winMaxed = false;
+async function winOp(op: string) {
+  if (!winCtl) return;
+  const m = await winCtl(op).catch(() => winMaxed);
+  if (m !== winMaxed) { winMaxed = m; renderTop(); }
+}
+if (winCtl) {
+  // empty parts of the top bar move the window; a double click maximizes; its top edge resizes
+  $('#topbar')!.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('button,a,input,kbd')) return;
+    e.preventDefault();
+    if (e.detail === 2) void winOp('max');
+    else void winOp(e.clientY < 5 && !winMaxed ? 'top' : 'drag');
+  });
+  addEventListener('resize', () => void winOp('state'));
+  void winOp('state');
 }
 function renderStatus() {
   if (!S) return;
@@ -1200,15 +1229,12 @@ function palette() {
   };
   $('#pl')!.onclick = e => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-i]'); if (b) { closeVeil(); shown[+b.dataset.i!].run(); } };
 }
-/** Match the window's title bar to the theme (the sidebar and top bar color). swarmroom's own
- *  window on Windows colors it through swarmroomTitleBar; browsers that use theme-color (an
- *  installed web app, a phone) read the meta tag. */
+/** Match the browser's own bar to the theme where it reads theme-color (an installed web app, a
+ *  phone). swarmroom's own window on Windows has no title bar of its own: the top bar is it. */
 function paintTitleBar() {
   const color = getComputedStyle(document.documentElement).getPropertyValue('--side').trim() || (theme === 'light' ? '#fafbfc' : '#0d1015');
   const m = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (m) m.content = color;
-  const native = (window as unknown as { swarmroomTitleBar?: (dark: boolean, color: string) => Promise<void> }).swarmroomTitleBar;
-  if (native) void native(theme !== 'light', color).catch(() => {});
 }
 function toggleTheme() {
   theme = theme === 'dark' ? 'light' : 'dark';
@@ -1217,7 +1243,7 @@ function toggleTheme() {
   ls.set('swarmroom.theme', theme);
   for (const b of bodies.values()) b.tv?.setTheme(theme === 'light');
   syncPadTheme();
-  renderSide();
+  renderSide(); renderTop();
 }
 
 // ================= events =================
@@ -1248,6 +1274,7 @@ document.addEventListener('click', async e => {
     case 'rcon': e.stopPropagation(); void turnOnRC(host, id); break;
     case 'hmenu': e.stopPropagation(); hostMenu(t, id); break;
     case 'home': switchTo('home'); break;
+    case 'win': void winOp(t.dataset.op!); break;
     case 'togglehost': {
       if (target.closest('[data-act="newsession"],[data-act="hmenu"],[data-act="hostlogin"]')) return;
       if (closedHosts.has(id)) closedHosts.delete(id); else closedHosts.add(id);
