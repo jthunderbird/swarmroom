@@ -3,7 +3,10 @@ package harness
 import (
 	"context"
 	"os"
+	"os/exec"
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,5 +90,73 @@ func TestLiveProbe(t *testing.T) {
 	t.Logf("took %s, unmatched=%v", time.Since(t0), r.Unmatched)
 	for _, s := range r.Sessions {
 		t.Logf("%+v", s)
+	}
+}
+
+func TestCodexApproval(t *testing.T) {
+	// now is 5000 = 1970-01-01T01:23:20Z; the process started at 4000
+	out := "@@NOW@@\n5000\n@@PROCS@@\n" +
+		"21 1 4000 codex\t/a\t/c\tcodex\n22 1 4000 codex\t/b\t/c\tcodex\n23 1 4000 codex\t/d\t/c\tcodex\n24 1 4000 codex\t/e\t/c\tcodex\n" +
+		"@@CODEX@@\n" +
+		"4100\t/s/rollout-2026-12-01T20-00-00-11111111-1111-1111-1111-111111111111.jsonl\t\"cwd\":\"/a\"\t1 1970-01-01T01:20:00.000Z\n" + // waiting 200 s
+		"4100\t/s/rollout-2026-12-01T20-00-00-22222222-2222-2222-2222-222222222222.jsonl\t\"cwd\":\"/b\"\t1 \n" + // turn running, quiet
+		"4999\t/s/rollout-2026-12-01T20-00-00-33333333-3333-3333-3333-333333333333.jsonl\t\"cwd\":\"/d\"\t0 1970-01-01T01:23:19.500Z\n" + // just asked: an allow rule may answer it
+		"4100\t/s/rollout-2026-12-01T20-00-00-44444444-4444-4444-4444-444444444444.jsonl\t\"cwd\":\"/e\"\t0 \n" +
+		"@@END@@\n"
+	r := parse("h", []byte(out), false, Result{}, 0)
+	got := map[string]string{}
+	for _, s := range r.Sessions {
+		got[s.ID] = s.UI
+	}
+	want := map[string]string{"codex.21": "waiting", "codex.22": "working", "codex.23": "working", "codex.24": "idle"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+// The script's rollout reader, run on rollout lines shaped like Codex 0.17x writes them.
+func TestCodexTurnScript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh")
+	}
+	a := strings.Index(Script, "tail -c 262144")
+	a = strings.Index(Script[a:], "awk '") + a + 5
+	b := strings.Index(Script[a:], "')") + a
+	prog := Script[a:b]
+	run := func(lines ...string) string {
+		c := exec.Command("awk", prog)
+		c.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
+		out, err := c.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	start := `{"timestamp":"2026-12-04T05:00:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}`
+	call := func(id string, esc bool) string {
+		x := ""
+		if esc {
+			x = `,sandbox_permissions:\"require_escalated\"`
+		}
+		return `{"timestamp":"2026-12-04T05:00:0` + id + `.000Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"c` + id + `","name":"exec","input":"tools.exec_command({cmd:\"ls\"` + x + `})"}}`
+	}
+	output := func(id string) string {
+		return `{"timestamp":"2026-12-04T05:00:09.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c` + id + `","output":"ok"}}`
+	}
+	done := `{"timestamp":"2026-12-04T05:00:10.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t"}}`
+	for _, c := range []struct {
+		name  string
+		lines []string
+		want  string
+	}{
+		{"idle", []string{start, call("1", false), output("1"), done}, "0 "},
+		{"running a command", []string{start, call("1", false)}, "1 "},
+		{"asking", []string{start, call("1", false), output("1"), call("2", true)}, "1 2026-12-04T05:00:02.000Z"},
+		{"approved", []string{start, call("2", true), output("2")}, "1 "},
+		{"turn ended", []string{start, call("2", true), done}, "0 "},
+	} {
+		if got := run(c.lines...); got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		}
 	}
 }
