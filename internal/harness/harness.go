@@ -150,11 +150,20 @@ case "$seen" in *" omp "*)
   done ;;
 esac
 case "$seen" in *" opencode "*)
-  if [ -n "${SR_OC:-}" ]; then
-    echo "@@OPENCODE@@"
-    [ -x "$oc" ] || oc=opencode
-    (cd "$HOME" && "$oc" session list --format json -n 30 2>/dev/null)
-  fi ;;
+  [ -x "$oc" ] || oc=opencode
+  # OpenCode 2: its background service answers for every project in a fraction of a second
+  v2=$(cd "$HOME" && "$oc" api GET /api/session 2>/dev/null)
+  case "$v2" in
+    '{"data"'*)
+      echo "@@OCV2@@"; printf '%s\n' "$v2"
+      echo "@@OCACTIVE@@"; (cd "$HOME" && "$oc" api GET /api/session/active 2>/dev/null); echo ;;
+    *)
+      # OpenCode 1: the session list takes about 2 s
+      if [ -n "${SR_OC:-}" ]; then
+        echo "@@OPENCODE@@"
+        (cd "$HOME" && "$oc" session list --format json -n 30 2>/dev/null)
+      fi ;;
+  esac ;;
 esac
 [ "$seen" = " " ] || { echo "@@SHELLS@@"; ` + claude.ShellParentsScript + `; }
 echo "@@END@@"`
@@ -186,6 +195,7 @@ type Result struct {
 	Unmatched bool
 	// OpenCode is the last OpenCode session list, reused while SR_OC is off.
 	OpenCode []stored
+	ocBin    string // a running OpenCode's program, to ask its service about permission requests
 }
 
 // Probe finds the running harness sessions on host. run executes the script there; nil runs
@@ -209,7 +219,88 @@ func Probe(ctx context.Context, host string, local bool, run claude.ScriptRunner
 	if err != nil && !bytes.Contains(out, []byte("@@END@@")) {
 		return prev
 	}
-	return parse(host, out, listOC, prev, time.Now().Unix())
+	res := parse(host, out, listOC, prev, time.Now().Unix())
+	if bytes.Contains(out, []byte("@@OCV2@@")) {
+		ocWaiting(ctx, run, &res)
+	}
+	return res
+}
+
+// parseOCV2 reads OpenCode 2's `api GET /api/session` (every project) and
+// `api GET /api/session/active` (the sessions running a turn).
+func parseOCV2(list, active []byte) []stored {
+	var l struct {
+		Data []struct {
+			ID       string `json:"id"`
+			Title    string `json:"title"`
+			Location struct {
+				Directory string `json:"directory"`
+			} `json:"location"`
+			Time struct {
+				Created int64 `json:"created"`
+				Updated int64 `json:"updated"`
+			} `json:"time"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(list, &l)
+	var a struct {
+		Data map[string]struct {
+			Type string `json:"type"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(bytes.TrimSpace(active), &a)
+	var out []stored
+	for _, x := range l.Data {
+		t := x.Title
+		if strings.HasPrefix(t, "New session - ") {
+			t = ""
+		}
+		_, running := a.Data[x.ID]
+		out = append(out, stored{id: x.ID, cwd: x.Location.Directory, title: t, created: x.Time.Created / 1000, mtime: x.Time.Updated / 1000, turn: running})
+	}
+	return out
+}
+
+var ocID = regexp.MustCompile(`^ses_[A-Za-z0-9]+$`)
+
+// ocWaiting asks OpenCode's service whether its running sessions wait for the user: a
+// permission request or a question (a form) still open.
+func ocWaiting(ctx context.Context, run claude.ScriptRunner, res *Result) {
+	var b strings.Builder
+	bin := res.ocBin
+	if bin == "" {
+		bin = "opencode"
+	}
+	b.WriteString("cd \"$HOME\" || exit 0\n")
+	n := 0
+	for _, s := range res.Sessions {
+		if s.Harness != "opencode" || !ocID.MatchString(s.Conversation) {
+			continue
+		}
+		n++
+		for _, k := range []string{"permission", "form"} {
+			fmt.Fprintf(&b, "echo '@@%s %s@@'; %s api GET /api/session/%s/%s 2>/dev/null; echo\n", k, s.Conversation, hosts.Quote(bin), s.Conversation, k)
+		}
+	}
+	if n == 0 {
+		return
+	}
+	b.WriteString("echo '@@END@@'\n")
+	out, _ := run(ctx, b.String())
+	for i := range res.Sessions {
+		s := &res.Sessions[i]
+		if s.Harness != "opencode" || s.Conversation == "" {
+			continue
+		}
+		for _, k := range []string{"permission", "form"} {
+			var r struct {
+				Data []json.RawMessage `json:"data"`
+			}
+			if json.Unmarshal(bytes.TrimSpace(section(out, k+" "+s.Conversation)), &r) == nil && len(r.Data) > 0 {
+				s.Status, s.UI, s.WaitingFor = "waiting", "waiting", map[string]string{"permission": "permission prompt", "form": "input needed"}[k]
+			}
+		}
+	}
 }
 
 func parse(host string, out []byte, listedOC bool, prev Result, now int64) Result {
@@ -257,7 +348,10 @@ func parse(host string, out []byte, listedOC bool, prev Result, now int64) Resul
 		}
 	}
 	oc := prev.OpenCode
-	if listedOC {
+	if v2 := bytes.TrimSpace(section(out, "OCV2")); len(v2) > 0 {
+		oc = parseOCV2(v2, section(out, "OCACTIVE"))
+		listedOC = true
+	} else if listedOC {
 		oc = nil
 		var l []struct {
 			ID        string `json:"id"`
@@ -277,6 +371,11 @@ func parse(host string, out []byte, listedOC bool, prev Result, now int64) Resul
 	}
 	stores["opencode"] = oc
 	res := Result{OpenCode: oc}
+	for _, p := range procs {
+		if p.harness == "opencode" && p.exe != "" {
+			res.ocBin = p.exe
+		}
+	}
 	taken := map[string]bool{}
 	sort.Slice(procs, func(i, j int) bool { return procs[i].start > procs[j].start }) // newest first
 	for _, p := range procs {
