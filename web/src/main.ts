@@ -4,6 +4,7 @@ import './app.css';
 import { ic } from './icons';
 import { logo } from './logos';
 import { FileBrowser } from './files';
+import { folderPicker } from './folderpick';
 import { BrowserView } from './browser';
 import { api, type HostState, type Session, type State, type TermInfo } from './api';
 import { TermView, setAppKeys } from './termview';
@@ -243,6 +244,8 @@ function focusedSession(): Session | null {
   if (current.includes('|')) { const [h, sid] = current.split('|'); return findSession(h, sid); } // the workspace's session
   return null;
 }
+// what the dot means, with the work that keeps an otherwise idle session working
+const stateText = (s: Session) => LABEL[s.ui] + (s.background === 'shell' ? ': a command is still running' : s.background === 'subagent' ? ': a subagent is still running' : '');
 const LABEL: Record<string, string> = { working: 'Working', waiting: 'Needs you', idle: 'Idle', stale: 'Stale', failed: 'Failed', loggedout: 'Logged out', offline: 'Host offline' };
 const base = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
 function ago(ms: number) {
@@ -289,7 +292,7 @@ function sessionItem(s: Session) {
   // "working" is the pulsing green dot; the other states get a word
   const badge = s.ui === 'idle' || s.ui === 'working' ? '' : `<span class="badge ${s.ui} hideonhover">${LABEL[s.ui]}</span>`;
   return `<div class="item ${cur ? 'cur' : ''} ${dim ? 'dim' : ''}" data-act="open" data-host="${esc(s.host)}" data-id="${esc(s.id)}" title="${esc(s.name)} · ${esc(s.cwd)}">
-    <span class="sdot st ${s.ui}"></span>
+    <span class="sdot st ${s.ui}" title="${esc(stateText(s))}"></span>
     <div class="body">
       <div class="name">${toolMark(s)}<span>${esc(s.name)}</span></div>
       <div class="line2"><div class="meta">${ic('folder')}${esc(base(s.cwd))}<span>·</span><span title="last activity">${ago(s.activity || s.startedAt)}</span></div>${rcPill(s)}</div>
@@ -864,6 +867,15 @@ function setFocus(id: string) {
   renderSide(); renderTop(); save();
 }
 
+// A click inside an embedded page (promptpad, hivewire) never reaches this page, but focus moving
+// into its frame takes it from this window: the frame's pane becomes the focused one.
+addEventListener('blur', () => setTimeout(() => {
+  const f = document.activeElement;
+  if (!(f instanceof HTMLIFrameElement)) return;
+  const p = f.closest<HTMLElement>('.pane');
+  if (p?.dataset.leaf) setFocus(p.dataset.leaf);
+}));
+
 // ================= top + status bars =================
 function renderTop() {
   const s = focusedSession();
@@ -875,16 +887,17 @@ function renderTop() {
       <button data-act="win" data-op="close" class="close" title="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></button></div>` : '';
   $('#topbar')!.classList.toggle('native', !!winCtl);
   $('#topbar')!.innerHTML = `
+    <div class="tside">
     <button class="iconbtn" id="menuBtn" data-act="drawer">${ic('menu')}</button>
     <div class="brandbtn"><img class="logo" src="swarmroom.png" alt="" draggable="false"><b>swarmroom</b></div>
     <div class="crumb hide-narrow">${s ? `<span class="sep">/</span><span class="nm">${esc(s.name)}</span><span class="cwd">${esc(s.cwd)}</span>` : ''}</div>
-    <span class="sp"></span>
+    </div>
     <button class="topsearch" data-act="palette" title="Search sessions, open things, run commands">${ic('search', 'sm')}<span>Search sessions, run a command…</span><kbd>Ctrl ⇧ K</kbd></button>
-    <span class="sp"></span>
+    <div class="tside right">
     ${S?.update?.ready ? `<button class="updbtn" data-act="update" title="swarmroom ${esc(S.update.latest || '')} is downloaded. Restart to install it: sessions keep running.">${ic('download', 'sm')}<span>Restart to update</span></button>` : ''}
     <button class="iconbtn" data-act="newsession" title="New session">${ic('plus')}</button>
     <button class="iconbtn" data-act="theme" title="Toggle theme">${ic(theme === 'dark' ? 'sun' : 'moon')}</button>
-    ${ctl}`;
+    ${ctl}</div>`;
 }
 /** swarmroom's own window (Windows): the page is the title bar, so it moves, sizes and closes the
  *  window through this binding. Elsewhere (a browser, an app window with its own title bar) it is absent. */
@@ -1093,7 +1106,7 @@ function newSession(prompt = '', hostId?: string) {
     <div class="mb">
       <div class="field"><label>Agent</label><div class="seg harnesspick">${Object.entries(HARNESS).map(([k, v]) => `<button data-hn="${k}" class="${k === harness ? 'on' : ''}">${esc(v)}</button>`).join('')}</div></div>
       <div class="field"><label>Host</label><div class="hostpick">${hostsList.map(h => `<button data-h="${esc(h.id)}" class="${h.id === host ? 'on' : ''}" ${h.reachable ? '' : 'disabled'}>${ic(h.local ? 'laptop' : 'server', 'sm')}<b>${esc(h.name)}</b><small>${h.reachable ? (noTools(h) ? 'no coding tools' : h.local ? 'local' : h.latencyMs + ' ms') : 'offline'}</small></button>`).join('')}</div></div>
-      <div class="two"><div class="field"><label>Folder</label><input class="input" id="nsDir" value="${esc(f?.cwd || recent[0] || '~')}" list="nsDirs"><datalist id="nsDirs">${recent.map(d => `<option value="${esc(d)}">`).join('')}</datalist></div>
+      <div class="two"><div class="field"><label>Folder</label><input class="input" id="nsDir" value="${esc(f?.cwd || recent[0] || '~')}" spellcheck="false"></div>
       <div class="field"><label>Name</label><input class="input" id="nsName" placeholder="optional"></div></div>
       <div class="two"><div class="field cl-only"><label>Model</label><select class="input" id="nsModel"><option value="">Default</option><option value="opus">Opus</option><option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="fable">Fable</option></select></div>
       <div class="field hn-only"><label>Model</label><input class="input" id="nsHModel" placeholder="Default"></div>
@@ -1106,9 +1119,14 @@ function newSession(prompt = '', hostId?: string) {
     </div>
     <footer><span class="sp">Ctrl+Enter to start · Esc to cancel</span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="nsGo">${ic('plus', 'sm')} Start session</button></footer></div>`);
   $$<HTMLButtonElement>('#veil .hostpick button').forEach(b => b.onclick = () => {
+    if (host === b.dataset.h) return;
     host = b.dataset.h!;
     $$('#veil .hostpick button').forEach(x => x.classList.toggle('on', x === b));
+    ($('#nsDir') as HTMLInputElement).value = recentOn(host)[0] || '~';
+    fp.reset();
   });
+  const recentOn = (h: string) => [...new Set(allSessions().filter(s => s.host === h).map(s => s.cwd))].slice(0, 8);
+  const fp = folderPicker($('#nsDir') as HTMLInputElement, () => host, () => recentOn(host));
   $('#nsRc')!.onclick = () => { rc = !rc; $('#nsRc')!.classList.toggle('on', rc); };
   const showHarness = () => {
     $$('#veil .harnesspick button').forEach(x => x.classList.toggle('on', (x as HTMLElement).dataset.hn === harness));
@@ -1123,7 +1141,7 @@ function newSession(prompt = '', hostId?: string) {
     btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Starting…';
     const val = (s: string) => ($(s) as HTMLInputElement).value.trim();
     const cl = harness === 'claude';
-    const req = { host, harness, cwd: val('#nsDir'), name: val('#nsName'), model: cl ? val('#nsModel') : val('#nsHModel'), permissionMode: cl ? val('#nsPerm') : '', remoteControl: cl && rc, prompt: val('#nsPrompt') };
+    const req = { host, harness, cwd: val('#nsDir').replace(/([^:\\/])[\\/]+$/, '$1'), name: val('#nsName'), model: cl ? val('#nsModel') : val('#nsHModel'), permissionMode: cl ? val('#nsPerm') : '', remoteControl: cl && rc, prompt: val('#nsPrompt') };
     try {
       const r = await api.newSession(req);
       if (r.term) {
@@ -1288,7 +1306,7 @@ function themeSwatch(t: Theme): string {
 function updateLine(): string {
   const u = S?.update;
   if (!u) return `Version ${esc(S?.version || '')}.`;
-  if (!u.enabled) return `Version ${esc(u.current)}. ${u.error ? esc(u.error) + '.' : 'A development build: it does not update itself.'}`;
+  if (!u.enabled) return `Version ${esc(u.current)}. ${u.note ? esc(u.note) + '.' : u.error ? esc(u.error) + '.' : 'A development build: it does not update itself.'}`;
   if (u.ready) return `Version ${esc(u.current)}. ${esc(u.latest || '')} is downloaded and ready.`;
   if (u.error) return `Version ${esc(u.current)}. Update check failed: ${esc(u.error)}`;
   if (u.checked) return `Version ${esc(u.current)}. Up to date (checked ${new Date(u.checked).toLocaleString()}).`;
@@ -1317,7 +1335,7 @@ async function installUpdate() {
 function palette() {
   interface It { icon: string; t: string; sub: string; run: () => void }
   const items: It[] = [
-    ...allSessions().map(s => ({ icon: `<span class="sdot ${s.ui}"></span>`, t: s.name, sub: `${hostOf(s.host)?.name} · ${LABEL[s.ui]}`, run: () => showIn({ k: 'session', host: s.host, id: s.id }) })),
+    ...allSessions().map(s => ({ icon: `<span class="sdot ${s.ui}"></span>`, t: s.name, sub: `${hostOf(s.host)?.name} · ${stateText(s)}`, run: () => showIn({ k: 'session', host: s.host, id: s.id }) })),
     { icon: ic('plus'), t: 'New session…', sub: '', run: () => newSession() },
     { icon: ic('term'), t: 'New terminal', sub: 'this computer', run: async () => { const t = await openShell('local'); if (t) splitLeaf(focus, 'col', { k: 'term', id: t.id }); } },
     { icon: ic('right'), t: 'Split right', sub: 'Ctrl \\', run: () => splitLeaf(focus, 'row', { k: 'empty' }) },

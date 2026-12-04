@@ -7,6 +7,7 @@ export interface Session {
   ui: 'working' | 'waiting' | 'idle' | 'stale' | 'failed' | 'loggedout' | 'offline';
   held?: string; // terminal id when swarmroom's agent holds the session
   harness?: 'codex' | 'opencode' | 'omp'; // absent for Claude Code
+  background?: 'shell' | 'subagent'; // what keeps an otherwise idle session working
   conversation?: string; // a harness session's own id, once it has one
 }
 export interface UsageWindow { label: string; pct: number; resetsAt: number }
@@ -31,7 +32,7 @@ export interface State {
 }
 
 /** swarmroom's own updates (release builds only). */
-export interface UpdateStatus { current: string; enabled: boolean; latest?: string; ready: boolean; error?: string; checked?: string }
+export interface UpdateStatus { current: string; enabled: boolean; latest?: string; ready: boolean; error?: string; checked?: string; note?: string }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const r = await fetch(path, {

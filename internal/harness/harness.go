@@ -145,6 +145,7 @@ case "$seen" in *" opencode "*)
     (cd "$HOME" && "$oc" session list --format json -n 30 2>/dev/null)
   fi ;;
 esac
+[ "$seen" = " " ] || { echo "@@SHELLS@@"; ` + claude.ShellParentsScript + `; }
 echo "@@END@@"`
 
 type proc struct {
@@ -267,6 +268,7 @@ func parse(host string, out []byte, listedOC bool, prev Result, now int64) Resul
 		}
 		res.Sessions = append(res.Sessions, session(host, p, st, now))
 	}
+	claude.MarkBackground(res.Sessions, claude.ParsePids(section(out, "SHELLS")), nil)
 	return res
 }
 

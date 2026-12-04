@@ -1,0 +1,12 @@
+apiVersion: v2
+name: swarmroom
+description: One window for Claude Code sessions locally and over SSH
+type: application
+# The release workflow publishes this chart to oci://ghcr.io/jthunderbird/charts with version
+# 0.0.<run> and appVersion v0.0.<run> (the image tag). From a checkout it uses the latest image.
+version: 0.0.0
+appVersion: latest
+home: https://github.com/jthunderbird/swarmroom
+sources:
+  - https://github.com/jthunderbird/swarmroom
+icon: https://raw.githubusercontent.com/jthunderbird/swarmroom/main/assets/swarmroom-icon.png

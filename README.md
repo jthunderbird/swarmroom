@@ -22,7 +22,7 @@ On Windows swarmroom opens in its own window (WebView2, the Edge engine that com
 
 ### Every session in one list
 
-The sidebar lists sessions by host, most recently active first, under the names you know from `/resume`. A pulsing green dot is working, amber is waiting for you, and the pill on the right shows whether Remote Control is on (click "off" to turn it on). A session you started in some other terminal moves into swarmroom when you open it, keeping its conversation. The tool's mark (Claude, Codex, OpenCode, omp) shows which agent a session is.
+The sidebar lists sessions by host, most recently active first, under the names you know from `/resume`. A pulsing green dot is working (also while a session whose turn ended still has a command, monitor or subagent running; hover the dot to see which), amber is waiting for you, and the pill on the right shows whether Remote Control is on (click "off" to turn it on). A session you started in some other terminal moves into swarmroom when you open it, keeping its conversation. The tool's mark (Claude, Codex, OpenCode, omp) shows which agent a session is.
 
 ### Panes
 
@@ -64,7 +64,7 @@ The bottom left lists the coding tools installed on the host you are looking at.
 - **Promptpad** (your unsent prompts) and **Hivewire** (every subagent, live; a remote host's too) are built in and follow the light or dark theme.
 - **Themes:** Settings has four dark and four light themes (Swarmroom, Promptpad, which matches promptpad's own colors, Graphite, Deep Sea; Swarmroom, Promptpad, Paper, Mint). The sun/moon in the top bar switches between the dark and the light one you picked.
 - **Copy to session:** in promptpad, the button under a block's copy button sends the block to any running session (on any host) as pasted text with a newline at the end. By default it is not submitted and you press Enter; turn on "Copy to session runs the prompt" in Settings to have swarmroom press Enter for you.
-- **New sessions:** pick a host, folder, agent, model, permission mode and first prompt. Remote Control is on by default (Settings).
+- **New sessions:** pick a host, agent, folder (type and it lists the matching folders on that host; Tab or a click goes into one), model, permission mode and first prompt. Remote Control is on by default (Settings).
 - **Small screens:** below 768 px the sidebar becomes a drawer.
 
 ## Run it
@@ -89,9 +89,28 @@ swarmroom listens on **all network interfaces on port 7878**, so you can open `h
 
 `swarmroom agent stop` ends every session and terminal the agent on this computer holds, and the agent itself.
 
+### Docker and Kubernetes
+
+Every release is also a container image for linux/amd64 and arm64, `ghcr.io/jthunderbird/swarmroom` (tags `v0.0.N` and `latest`), with Claude Code, git and ssh inside. The container is one more host: sessions on it run in the container, and its home folder (`/home/swarmroom`: logins, swarmroom's settings and hosts, `~/.ssh`, checkouts) belongs on a volume. It does not update itself; pull a newer image.
+
+```sh
+docker run -d --name swarmroom --hostname swarmroom -p 7878:7878 \
+  -v swarmroom-home:/home/swarmroom ghcr.io/jthunderbird/swarmroom:latest
+docker build -t swarmroom .   # or build it from this repository
+```
+
+On Kubernetes, the Helm chart in [`deploy/helm/swarmroom`](deploy/helm/swarmroom) runs one swarmroom with its home on a PersistentVolumeClaim (kept when the chart is uninstalled), a Service and an optional Ingress. Each release publishes it with the same version:
+
+```sh
+helm install swarmroom oci://ghcr.io/jthunderbird/charts/swarmroom --version 0.0.N \
+  --set ingress.enabled=true --set ingress.hosts[0].host=swarmroom.example.com
+```
+
+Then open a terminal in swarmroom and run `claude` once to log in, or pass `ANTHROPIC_API_KEY` through the chart's `env`. See [`values.yaml`](deploy/helm/swarmroom/values.yaml) for storage, resources and the Ingress (terminals use WebSockets, so raise the proxy timeouts).
+
 ### Access
 
-swarmroom has **no login of its own**. Anyone who can reach the port can use it, which means running commands as you on every host you added. Keep it on a network you trust, use `--listen 127.0.0.1:7878` and an SSH tunnel or tailnet for remote access, or put it behind a reverse proxy that asks for a login (for example nginx or SWAG with basic auth, which browsers can remember).
+swarmroom has **no login of its own**. Anyone who can reach the port can use it, which means running commands as you on every host you added. This holds for the container too: keep its Service internal or put an authenticating proxy in front of the Ingress. Keep it on a network you trust, use `--listen 127.0.0.1:7878` and an SSH tunnel or tailnet for remote access, or put it behind a reverse proxy that asks for a login (for example nginx or SWAG with basic auth, which browsers can remember).
 
 ### Where it looks for each tool
 

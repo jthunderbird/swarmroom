@@ -1,0 +1,77 @@
+# swarmroom has no login of its own: anyone who reaches it gets terminals in its pod and on every
+# host it knows. Keep the Service internal, or put an authenticating proxy (oauth2-proxy,
+# Authelia, your ingress controller's auth) in front of the Ingress.
+
+image:
+  repository: ghcr.io/jthunderbird/swarmroom
+  # defaults to the chart's appVersion (the release it was published with)
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# The name swarmroom shows for its own computer (default: the release's full name).
+hostname: ""
+
+# Extra command line flags, e.g. ["-no-hivewire"].
+args: []
+
+# Environment for swarmroom and the sessions it starts, e.g. an API key instead of a Claude login:
+#   env:
+#     - name: ANTHROPIC_API_KEY
+#       valueFrom: {secretKeyRef: {name: claude, key: api-key}}
+env: []
+envFrom: []
+
+# The home folder (/home/swarmroom): Claude Code's login and sessions, swarmroom's settings and
+# hosts, ~/.ssh, and the checkouts sessions work in. Without it all of that is lost with the pod.
+persistence:
+  enabled: true
+  # use a claim you made yourself
+  existingClaim: ""
+  storageClass: ""
+  accessMode: ReadWriteOnce
+  size: 20Gi
+
+service:
+  type: ClusterIP
+  port: 7878
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # terminals and live status use WebSockets: raise proxy timeouts, e.g. for ingress-nginx
+  #   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  #   nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  hosts:
+    - host: swarmroom.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: swarmroom-tls
+  #    hosts: [swarmroom.example.com]
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 4Gi
+
+podSecurityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
