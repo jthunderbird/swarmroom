@@ -26,6 +26,7 @@ import (
 	"github.com/jthunderbird/swarmroom/internal/hosts"
 	"github.com/jthunderbird/swarmroom/internal/pad"
 	"github.com/jthunderbird/swarmroom/internal/server"
+	"github.com/jthunderbird/swarmroom/internal/update"
 )
 
 var version = "dev"
@@ -39,7 +40,14 @@ type app struct {
 	// window is the app window openUI started, when swarmroom can tell that it was closed
 	// (Linux and macOS; on Windows the window is swarmroom's own, see window_windows.go).
 	window *exec.Cmd
+	// windowPid: the app window a previous swarmroom started before it was replaced by an update
+	// (Linux and macOS), watched instead of opening another.
+	windowPid int
+	exe       string
+	upd       *update.Updater
 }
+
+const windowPidEnv = "SWARMROOM_WINDOW_PID"
 
 func main() {
 	// ssh runs swarmroom as its password helper (SSH_ASKPASS) for hosts that log in with one.
@@ -57,10 +65,10 @@ func main() {
 	noHive := flag.Bool("no-hivewire", false, "do not run the built-in hivewire")
 	cfgPath := flag.String("config", filepath.Join(config.Dir(), "config.json"), "settings file")
 	showVersion := flag.Bool("version", false, "print the version and exit")
-	install := flag.Bool("install-launcher", false, "add swarmroom to the application menu (Linux) or ~/Applications (macOS), then exit")
+	installLauncherFlag := flag.Bool("install-launcher", false, "add swarmroom to the application menu (Linux) or ~/Applications (macOS), then exit")
 	noAgent := flag.Bool("no-agent", false, "run terminals inside swarmroom instead of its agent (they end when swarmroom does)")
 	flag.Parse()
-	if *install {
+	if *installLauncherFlag {
 		p, err := installLauncher()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "swarmroom:", err)
@@ -79,6 +87,27 @@ func main() {
 	}
 	setupLogging()
 	forgetParentSession()
+	afterPrevious()
+
+	// A release build opened from the download folder installs itself and starts the installed copy.
+	self := selfExe()
+	home, _ := os.UserHomeDir()
+	if shouldInstall(version, self, home) {
+		if dst, err := install(self, home); err != nil {
+			log.Printf("install: %v (running from %s)", err, self)
+		} else {
+			log.Printf("installed %s to %s; starting it", version, dst)
+			fmt.Printf("swarmroom %s installed to %s (the downloaded file can be deleted)\n", version, dst)
+			_ = os.Setenv("SWARMROOM_NO_INSTALL", "1")
+			if err := relaunchAt(dst); err != nil {
+				log.Printf("install: start %s: %v", dst, err)
+			} else {
+				return
+			}
+		}
+	}
+	winPid, _ := strconv.Atoi(os.Getenv(windowPidEnv))
+	_ = os.Unsetenv(windowPidEnv)
 
 	// One swarmroom per settings folder: starting it again just shows the window of the one that runs.
 	if u := runningElsewhere(*cfgPath); u != "" {
@@ -92,7 +121,9 @@ func main() {
 		fatal(err)
 	}
 	a.open = *open
-	if *open && runtime.GOOS != "windows" {
+	if winPid > 0 {
+		a.windowPid = winPid // restarted by an update: the window is still open
+	} else if *open && runtime.GOOS != "windows" {
 		a.window = openUI(a.url)
 	}
 	// On Windows this is the tray icon (blocks until Quit, or until the window is closed);
@@ -119,6 +150,10 @@ func start(listen string, noHive bool, cfgPath string) (*app, error) {
 		log.Printf("hivewire: %s", st.Error)
 	}
 	srv := server.New(cfg, hv, pad.New(filepath.Join(config.Dir(), "promptpad")))
+	a := &app{exe: selfExe()}
+	a.upd = update.New(version, a.exe)
+	go a.upd.Run(ctx)
+	srv.SetUpdater(a.upd, func() { a.restart() })
 	hs := &http.Server{Handler: server.LogRequests(srv.Handler()), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -131,7 +166,8 @@ func start(listen string, noHive bool, cfgPath string) (*app, error) {
 	fmt.Printf("swarmroom %s\n  open: %s\n  listening on %s; from other devices use http://<this machine>:%d/\n", version, url, ln.Addr(), port)
 	urlFile := filepath.Join(filepath.Dir(cfgPath), "swarmroom.url")
 	_ = os.WriteFile(urlFile, []byte(url), 0o600)
-	return &app{url: url, stop: func() {
+	a.url = url
+	a.stop = func() {
 		_ = os.Remove(urlFile)
 		sctx, c := context.WithTimeout(context.Background(), 3*time.Second)
 		defer c()
@@ -139,7 +175,23 @@ func start(listen string, noHive bool, cfgPath string) (*app, error) {
 		srv.Close()
 		hv.Stop()
 		cancel()
-	}}, nil
+	}
+	return a, nil
+}
+
+// restart replaces this swarmroom with the build now at its file (after an update), keeping the
+// same arguments. Sessions keep running in the agent; the page reconnects by itself.
+func (a *app) restart() {
+	a.stop()
+	if err := relaunch(a, a.exe); err != nil {
+		log.Printf("update: restart: %v; start swarmroom again to finish the update", err)
+		os.Exit(1)
+	}
+}
+
+// relaunchAt hands over to the program at exe (just installed) with the same arguments.
+func relaunchAt(exe string) error {
+	return relaunch(&app{}, exe)
 }
 
 // listenFrom binds addr, moving to the next port (up to 20 tries) when it is taken, for example

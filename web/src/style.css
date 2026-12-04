@@ -147,6 +147,8 @@ body{display:flex;flex-direction:column;height:100vh;height:100dvh}
 #topbar .crumb .nm{color:var(--text);font-weight:550;overflow:hidden;text-overflow:ellipsis}
 #topbar .crumb .cwd{color:var(--faint);overflow:hidden;text-overflow:ellipsis;font-size:12px}
 #topbar .topsearch{flex:0 1 auto;height:28px;gap:14px}
+.updbtn{display:flex;align-items:center;gap:6px;height:26px;padding:0 10px;margin-right:4px;border-radius:7px;background:var(--accent-bg);color:var(--accent);font-weight:600;font-size:12px;white-space:nowrap}
+.updbtn:hover{background:var(--accent);color:#fff}
 #topbar .topsearch span{flex:0 1 auto;min-width:0}
 /* swarmroom's own window (Windows): the bar is the title bar, with the window buttons at its right edge */
 #topbar.native{padding-right:0}

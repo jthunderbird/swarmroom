@@ -27,7 +27,11 @@ export interface State {
   hivewire: { running: boolean; error?: string };
   pad: { version?: string; error?: string };
   settings: { remoteControlDefault: boolean; padSendSubmits?: boolean };
+  update?: UpdateStatus;
 }
+
+/** swarmroom's own updates (release builds only). */
+export interface UpdateStatus { current: string; enabled: boolean; latest?: string; ready: boolean; error?: string; checked?: string }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const r = await fetch(path, {
@@ -55,4 +59,5 @@ export const api = {
   addHost: (b: { ssh?: string; id?: string; name?: string; password?: string; mode?: string }) => call<{ id: string }>('POST', '/api/hosts', b),
   delHost: (id: string) => call('DELETE', '/api/hosts?id=' + encodeURIComponent(id)),
   settings: (b: { remoteControlDefault?: boolean; padSendSubmits?: boolean }) => call('PUT', '/api/settings', b),
+  update: (action: 'check' | 'install') => call<UpdateStatus>('POST', '/api/update', { action }),
 };

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jthunderbird/swarmroom/internal/update"
 	"log"
 	"net/http"
 	"os"
@@ -263,32 +264,7 @@ func stuckUpgrade(hi agent.Hello) bool {
 }
 
 // compareRelease orders release strings like v0.0.12 or v0.0.12-3-gabcdef (git describe).
-func compareRelease(a, b string) int {
-	parse := func(s string) []int {
-		s = strings.TrimPrefix(s, "v")
-		var out []int
-		head, rest, _ := strings.Cut(s, "-")
-		for _, f := range strings.Split(head, ".") {
-			n, _ := strconv.Atoi(f)
-			out = append(out, n)
-		}
-		for len(out) < 3 {
-			out = append(out, 0)
-		}
-		n, _ := strconv.Atoi(strings.SplitN(rest, "-", 2)[0]) // commits since the tag
-		return append(out[:3], n)
-	}
-	x, y := parse(a), parse(b)
-	for i := range x {
-		if x[i] != y[i] {
-			if x[i] < y[i] {
-				return -1
-			}
-			return 1
-		}
-	}
-	return 0
-}
+func compareRelease(a, b string) int { return update.Compare(a, b) }
 
 func platformOf(uname string) (goos, goarch string) {
 	f := strings.Fields(uname)
