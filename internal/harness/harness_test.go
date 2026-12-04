@@ -160,3 +160,36 @@ func TestCodexTurnScript(t *testing.T) {
 		}
 	}
 }
+
+// OpenCode 2 (2.4.x): sessions and running turns from its service (`opencode api`).
+func TestOpenCodeV2(t *testing.T) {
+	out := "@@NOW@@\n5000\n@@PROCS@@\n" +
+		"31 1 4000 opencode\t/q\t/o/opencode\topencode\n32 1 4000 opencode\t/r\t/o/opencode\topencode\n" +
+		"@@OCV2@@\n" + `{"data":[` +
+		`{"id":"ses_a","title":"Queens rules","location":{"directory":"/q"},"time":{"created":4100000,"updated":4200000}},` +
+		`{"id":"ses_b","title":"New session - 2026","location":{"directory":"/r"},"time":{"created":4100000,"updated":4200000}},` +
+		`{"id":"ses_old","title":"old","location":{"directory":"/q"},"time":{"created":1000000,"updated":1000000}}]}` + "\n" +
+		"@@OCACTIVE@@\n" + `{"data":{"ses_a":{"type":"running"}}}` + "\n@@END@@\n"
+	r := parse("h", []byte(out), false, Result{}, 0)
+	got := map[string]string{}
+	for _, s := range r.Sessions {
+		got[s.ID] = s.Conversation + "|" + s.Name + "|" + s.UI
+	}
+	want := map[string]string{"opencode.31": "ses_a|Queens rules|working", "opencode.32": "ses_b|r|idle"}
+	if !reflect.DeepEqual(got, want) || r.Unmatched || r.ocBin != "/o/opencode" {
+		t.Fatalf("got %v (unmatched %v, bin %q) want %v", got, r.Unmatched, r.ocBin, want)
+	}
+	// a permission request or a question makes it wait
+	run := func(_ context.Context, script string) ([]byte, error) {
+		if !strings.Contains(script, "/api/session/ses_b/permission") {
+			t.Errorf("script: %s", script)
+		}
+		return []byte("@@permission ses_a@@\n{\"data\":[]}\n@@form ses_a@@\n{\"data\":[]}\n@@permission ses_b@@\n{\"data\":[{\"id\":\"per_1\",\"sessionID\":\"ses_b\",\"action\":\"bash\",\"resources\":[\"rm\"]}]}\n@@form ses_b@@\n{\"data\":[]}\n@@END@@\n"), nil
+	}
+	ocWaiting(context.Background(), run, &r)
+	for _, s := range r.Sessions {
+		if w := map[string]string{"opencode.31": "working", "opencode.32": "waiting"}[s.ID]; s.UI != w {
+			t.Errorf("%s: %s, want %s", s.ID, s.UI, w)
+		}
+	}
+}
