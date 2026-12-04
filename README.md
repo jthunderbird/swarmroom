@@ -12,9 +12,9 @@ One window for the AI coding agents you run: Claude Code, Codex, OpenCode and om
 
 | You have | Get this file | Notes |
 | --- | --- | --- |
-| Windows 10 or 11 | `swarmroom-windows-amd64.exe` (ARM: `-arm64.exe`) | One portable file. Windows may warn about an unrecognized app because it is not code-signed: choose More info, then Run anyway. |
-| Linux | `swarmroom-linux-amd64` or `-arm64` | `chmod +x` it and run it. `--install-launcher` adds it to your application menu. |
-| macOS (Apple silicon) | `swarmroom-darwin-arm64` | `chmod +x` it and run it. `--install-launcher` makes `~/Applications/swarmroom.app`. |
+| Windows 10 or 11 | `swarmroom-windows-amd64.exe` (ARM: `-arm64.exe`) | Run it once from Downloads: it installs itself to `%LocalAppData%\Programs\swarmroom` with Start menu and desktop shortcuts. Windows may warn about an unrecognized app because it is not code-signed: choose More info, then Run anyway. |
+| Linux | `swarmroom-linux-amd64` or `-arm64` | Run it once from Downloads (`chmod +x` it, or right-click > Run as a Program): it installs itself to `~/.local/bin/swarmroom` and adds itself to the application menu. |
+| macOS (Apple silicon) | `swarmroom-darwin-arm64` | Run it once from Downloads (`chmod +x` it): it installs itself to `~/.local/bin/swarmroom` and makes `~/Applications/swarmroom.app`. |
 
 On Windows swarmroom opens in its own window (WebView2, the Edge engine that comes with Windows 10 and 11) with no Windows title bar: swarmroom's own top bar (search, new session, theme) is the title bar, with the window buttons at its right; closing the window stops swarmroom (sessions keep running). On Linux and macOS it needs Chrome or Edge for its window. Install the agent tools you want to use as you normally do. promptpad and hivewire are built in.
 
@@ -74,6 +74,8 @@ The bottom left lists the coding tools installed on the host you are looking at.
 
 Starting swarmroom again while one is running shows the window of the one that runs.
 
+**Install and updates.** A release build started from your download folder (or a temp folder) copies itself to its install location, adds the menu entry or shortcuts, and starts from there; the downloaded file can be deleted. Started from anywhere else (a folder you chose, a server), it runs where it is. Either way it updates itself: a minute after start and every 6 hours it looks for a newer release on GitHub, downloads the build for your computer, checks it against the release's `SHA256SUMS`, and shows **Restart to update** in the top bar (and in Settings, with Check now). Restarting keeps your sessions running in the agent, and the page reconnects; on a server reached through a browser this works the same. Development builds never update. The file swarmroom runs from must be writable by its user.
+
 swarmroom listens on **all network interfaces on port 7878**, so you can open `http://<that machine>:7878/` from another device. If 7878 is taken it uses the next free port and logs which.
 
 | Flag | Default | Meaning |
@@ -83,7 +85,7 @@ swarmroom listens on **all network interfaces on port 7878**, so you can open `h
 | `--no-hivewire` | off | Don't run the built-in hivewire. |
 | `--no-agent` | off | Run terminals inside swarmroom itself (they end when swarmroom does). |
 | `--config` | `~/.config/swarmroom/config.json` | Settings: SSH hosts and the Remote Control default. |
-| `--install-launcher` | | Add swarmroom to the application menu (Linux) or `~/Applications` (macOS), then exit. |
+| `--install-launcher` | | Add the file as it is to the application menu (Linux), `~/Applications` (macOS) or the Start menu and desktop (Windows), then exit. |
 
 `swarmroom agent stop` ends every session and terminal the agent on this computer holds, and the agent itself.
 

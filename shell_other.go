@@ -33,7 +33,9 @@ func setupLogging() {
 // from a launcher) on Linux and macOS and ends with its window, like the Windows app.
 func runShell(a *app) {
 	closed := make(chan struct{})
-	if w := a.window; w != nil {
+	if pid := a.windowPid; pid > 0 {
+		go func() { waitWindow(pid); close(closed) }()
+	} else if w := a.window; w != nil {
 		go func() {
 			start := time.Now()
 			_ = w.Wait()

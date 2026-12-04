@@ -881,6 +881,7 @@ function renderTop() {
     <span class="sp"></span>
     <button class="topsearch" data-act="palette" title="Search sessions, open things, run commands">${ic('search', 'sm')}<span>Search sessions, run a command…</span><kbd>Ctrl ⇧ K</kbd></button>
     <span class="sp"></span>
+    ${S?.update?.ready ? `<button class="updbtn" data-act="update" title="swarmroom ${esc(S.update.latest || '')} is downloaded. Restart to install it: sessions keep running.">${ic('download', 'sm')}<span>Restart to update</span></button>` : ''}
     <button class="iconbtn" data-act="newsession" title="New session">${ic('plus')}</button>
     <button class="iconbtn" data-act="theme" title="Toggle theme">${ic(theme === 'dark' ? 'sun' : 'moon')}</button>
     ${ctl}`;
@@ -1235,6 +1236,7 @@ function settings() {
   openVeil(`<div class="modal"><header><h2>Settings</h2></header><div class="mb">
     <div class="toggle themes"><div class="t"><b>${ic(theme === 'dark' ? 'moon' : 'sun', 'sm')} Theme</b><small>The top bar's sun/moon switches between the dark and the light theme picked here.</small>
       ${(['dark', 'light'] as Kind[]).map(k => `<div class="throw"><span>${k === 'dark' ? 'Dark' : 'Light'}</span>${THEMES.filter(t => t.kind === k).map(t => `<button class="thpick ${pickedTheme(k).id === t.id ? 'picked' : ''} ${theme === k && pickedTheme(k).id === t.id ? 'on' : ''}" data-th="${t.id}" title="${esc(t.name)}"><i style="${themeSwatch(t)}"></i>${esc(t.name)}</button>`).join('')}</div>`).join('')}</div></div>
+    <div class="toggle"><div class="t"><b>${ic('download', 'sm')} Updates</b><small id="stUpdLine">${updateLine()}</small></div>${S?.update?.enabled ? (S.update.ready ? `<button class="btn primary" id="stUpd">Restart to update</button>` : `<button class="btn ghost" id="stUpdCheck">Check now</button>`) : ''}</div>
     <div class="toggle"><div class="t"><b>${ic('rc', 'sm')} Remote Control for new sessions</b><small>Default on. Each new session can still opt out.</small></div><button class="sw ${rc ? 'on' : ''}" id="stRc"></button></div>
     <div class="toggle"><div class="t"><b>${ic('hive', 'sm')} Hivewire</b><small>${S?.hivewire.running ? 'Built in and running.' : esc(S?.hivewire.error || 'Not running.')}</small></div></div>
     <div class="toggle"><div class="t"><b>${ic('pad', 'sm')} Promptpad</b><small>${S?.pad.version ? 'Built in, version ' + esc(S.pad.version) + '. Follows the swarmroom theme.' : esc(S?.pad.error || 'Downloading…')}</small></div></div>
@@ -1252,6 +1254,17 @@ function settings() {
     await api.settings({ padSendSubmits: on }).catch(e => toast(errMsg(e), 'err'));
     poll();
   };
+  $('#stUpd')?.addEventListener('click', () => { closeVeil(); void installUpdate(); });
+  $('#stUpdCheck')?.addEventListener('click', async () => {
+    try { await api.update('check'); } catch (e) { toast(errMsg(e), 'err'); return; }
+    $('#stUpdLine')!.textContent = 'Checking…';
+    for (let i = 0; i < 30; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      await poll(true);
+      if (!$('#stUpdLine')) return;
+      if (S?.update?.ready || S?.update?.error || (S?.update?.checked && Date.now() - Date.parse(S.update.checked) < 30000)) { settings(); return; }
+    }
+  });
   $('#veil .themes')!.addEventListener('click', e => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-th]');
     const t = b && byId(b.dataset.th);
@@ -1270,6 +1283,36 @@ function themeSwatch(t: Theme): string {
   const base = t.kind === 'dark' ? { '--side': '#0d1015', '--panel': '#10141a', '--accent': '#8088ff', '--border2': '#2a3240' } : { '--side': '#fafbfc', '--panel': '#ffffff', '--accent': '#5a5fe0', '--border2': '#d6dae2' };
   const v = { ...base, ...t.vars } as Record<string, string>;
   return `background:linear-gradient(90deg,${v['--side']} 0 40%,${v['--panel']} 40% 75%,${v['--accent']} 75%);border-color:${v['--border2']}`;
+}
+/** What Settings says about swarmroom's own version and updates. */
+function updateLine(): string {
+  const u = S?.update;
+  if (!u) return `Version ${esc(S?.version || '')}.`;
+  if (!u.enabled) return `Version ${esc(u.current)}. ${u.error ? esc(u.error) + '.' : 'A development build: it does not update itself.'}`;
+  if (u.ready) return `Version ${esc(u.current)}. ${esc(u.latest || '')} is downloaded and ready.`;
+  if (u.error) return `Version ${esc(u.current)}. Update check failed: ${esc(u.error)}`;
+  if (u.checked) return `Version ${esc(u.current)}. Up to date (checked ${new Date(u.checked).toLocaleString()}).`;
+  return `Version ${esc(u.current)}. Checks for updates a minute after start, then every 6 hours.`;
+}
+let updating = false;
+/** Install the downloaded update: swarmroom restarts as the new build, and this page reloads once
+ *  the new one answers. */
+async function installUpdate() {
+  if (updating) return;
+  const from = S?.version;
+  updating = true;
+  try { await api.update('install'); } catch (e) { updating = false; toast(errMsg(e), 'err'); return; }
+  toast('Restarting swarmroom to update. Sessions keep running…');
+  const until = Date.now() + 90000;
+  while (Date.now() < until) {
+    await new Promise(r => setTimeout(r, 1000));
+    try {
+      const st = await api.state();
+      if (st.version !== from) { location.reload(); return; }
+    } catch { /* restarting */ }
+  }
+  updating = false;
+  toast('swarmroom did not come back after the update; start it again', 'err');
 }
 function palette() {
   interface It { icon: string; t: string; sub: string; run: () => void }
@@ -1368,6 +1411,7 @@ document.addEventListener('click', async e => {
     case 'settings': settings(); break;
     case 'palette': palette(); break;
     case 'theme': toggleTheme(); break;
+    case 'update': void installUpdate(); break;
     case 'drawer': document.body.classList.toggle('drawer'); break;
     case 'full': full = full === t.dataset.app ? null : (t.dataset.app as 'pad' | 'hive' | 'files'); if (full === 'files' && host) fullFiles = host; renderAll(); break;
     case 'exitfull': full = null; renderAll(); break;

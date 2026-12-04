@@ -49,6 +49,8 @@ jobs:
             if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
             make go VERSION="${VERSION}" BINARY="dist/swarmroom-${GOOS}-${GOARCH}${ext}"
           done
+          # swarmroom's updater checks each download against this list
+          (cd dist && sha256sum swarmroom-* > SHA256SUMS)
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.VERSION }}

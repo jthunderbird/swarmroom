@@ -28,8 +28,10 @@ func installLauncher() (string, error) {
 		return writeLinuxLauncher(home, self)
 	case "darwin":
 		return writeMacApp(home, self)
+	case "windows":
+		return "Start menu and desktop shortcuts", windowsShortcuts(self)
 	}
-	return "", fmt.Errorf("nothing to install on %s: swarmroom.exe is the app", runtime.GOOS)
+	return "", fmt.Errorf("no launcher for %s", runtime.GOOS)
 }
 
 func writeLinuxLauncher(home, self string) (string, error) {

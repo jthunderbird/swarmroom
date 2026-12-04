@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"github.com/jthunderbird/swarmroom/internal/update"
 	"github.com/jthunderbird/swarmroom/internal/usage"
 	"io"
 	"io/fs"
@@ -55,7 +56,13 @@ type Server struct {
 	uiMu      sync.Mutex
 	pwMu      sync.Mutex
 	passwords map[string]string // host id -> password used until swarmroom restarts
+
+	upd     *update.Updater
+	restart func() // installs a ready update: swarmroom starts again as the new build
 }
+
+// SetUpdater lets the UI see and install updates; restart is called after the new build is in place.
+func (s *Server) SetUpdater(u *update.Updater, restart func()) { s.upd, s.restart = u, restart }
 
 // allHosts is the configured hosts with any in-memory password filled in.
 func (s *Server) allHosts() []hosts.Host {
@@ -230,6 +237,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/hosts/test", s.testHost)
 	mux.HandleFunc("DELETE /api/hosts", s.delHost)
 	mux.HandleFunc("PUT /api/settings", s.settings)
+	mux.HandleFunc("POST /api/update", s.updateAction)
 	mux.HandleFunc("GET /api/ui", s.getUI)
 	mux.HandleFunc("PUT /api/ui", s.putUI)
 	mux.Handle("/hivewire/", http.StripPrefix("/hivewire", s.hive))
@@ -349,6 +357,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		"hivewire": s.hive.Status(),
 		"pad":      s.pad.Status(),
 		"settings": map[string]any{"remoteControlDefault": c.RemoteControlDefault, "padSendSubmits": c.PadSendSubmits},
+		"update":   s.updateStatus(),
 	})
 }
 
@@ -908,4 +917,45 @@ func LogRequests(h http.Handler) http.Handler {
 		}()
 		h.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) updateStatus() update.Status {
+	if s.upd == nil {
+		return update.Status{Current: Version}
+	}
+	return s.upd.Status()
+}
+
+// updateAction: {"action":"check"} looks for a new release now; {"action":"install"} puts the
+// downloaded one in place and restarts swarmroom (the page reconnects; sessions keep running in
+// the agent).
+func (s *Server) updateAction(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := decode(r, &req); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	if s.upd == nil || !s.upd.Status().Enabled {
+		fail(w, 409, errors.New("this build does not update itself"))
+		return
+	}
+	switch req.Action {
+	case "check":
+		s.upd.Check()
+	case "install":
+		if err := s.upd.Apply(); err != nil {
+			fail(w, 409, err)
+			return
+		}
+		log.Printf("update: installed; restarting")
+		if s.restart != nil {
+			go func() { time.Sleep(300 * time.Millisecond); s.restart() }()
+		}
+	default:
+		fail(w, 400, errors.New("unknown action"))
+		return
+	}
+	writeJSON(w, s.upd.Status())
 }
