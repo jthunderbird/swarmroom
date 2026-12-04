@@ -96,8 +96,11 @@ func same(a, b string) bool {
 
 // install copies the program at self to its install location (replacing an older copy, even a
 // running one), adds the application menu entry or shortcuts, and returns the installed path.
-func install(self, home string) (string, error) {
+func install(self, ver, home string) (string, error) {
 	dst := installPath(home)
+	if v := installedVersion(dst); v != "" && update.Compare(v, ver) >= 0 {
+		return dst, nil // an old download opened again: the installed copy is as new or newer (it updates itself)
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", err
 	}
@@ -123,6 +126,24 @@ func install(self, home string) (string, error) {
 		log.Printf("install: menu entry: %v", err)
 	}
 	return dst, nil
+}
+
+// installedVersion asks the installed copy at path for its version ("" if there is none).
+func installedVersion(path string) string {
+	if _, err := os.Stat(path); err != nil {
+		return ""
+	}
+	cmd := exec.Command(path, "-version")
+	hosts.NoWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	f := strings.Fields(string(out)) // "swarmroom v0.0.26"
+	if len(f) == 2 && f[0] == "swarmroom" {
+		return f[1]
+	}
+	return ""
 }
 
 func copyFile(src, dst string) error {

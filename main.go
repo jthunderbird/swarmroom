@@ -93,7 +93,7 @@ func main() {
 	self := selfExe()
 	home, _ := os.UserHomeDir()
 	if shouldInstall(version, self, home) {
-		if dst, err := install(self, home); err != nil {
+		if dst, err := install(self, version, home); err != nil {
 			log.Printf("install: %v (running from %s)", err, self)
 		} else {
 			log.Printf("installed %s to %s; starting it", version, dst)
