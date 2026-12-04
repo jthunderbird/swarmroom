@@ -43,7 +43,7 @@ func TestInstallCopiesAndAddsLauncher(t *testing.T) {
 	src := filepath.Join(home, "Downloads", "swarmroom-linux-amd64")
 	_ = os.MkdirAll(filepath.Dir(src), 0o755)
 	_ = os.WriteFile(src, []byte("build"), 0o644)
-	dst, err := install(src, home)
+	dst, err := install(src, "v0.0.26", home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,5 +55,31 @@ func TestInstallCopiesAndAddsLauncher(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".local/share/applications/swarmroom.desktop")); err != nil {
 		t.Fatal("no menu entry")
+	}
+}
+
+func TestInstallKeepsNewerInstalledCopy(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses a shell script as the installed copy")
+	}
+	home := t.TempDir()
+	dst := installPath(home)
+	_ = os.MkdirAll(filepath.Dir(dst), 0o755)
+	installed := "#!/bin/sh\necho swarmroom v0.0.30\n"
+	_ = os.WriteFile(dst, []byte(installed), 0o755)
+	src := filepath.Join(home, "Downloads", "swarmroom-linux-amd64")
+	_ = os.MkdirAll(filepath.Dir(src), 0o755)
+	_ = os.WriteFile(src, []byte("old download"), 0o755)
+	if _, err := install(src, "v0.0.26", home); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != installed {
+		t.Fatal("an older download replaced the newer installed copy")
+	}
+	if _, err := install(src, "v0.0.31", home); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "old download" {
+		t.Fatal("a newer download did not replace the installed copy")
 	}
 }
