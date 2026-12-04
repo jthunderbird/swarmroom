@@ -127,8 +127,19 @@ for p in /proc/[0-9]*; do
 done
 case "$seen" in *" codex "*)
   echo "@@CODEX@@"
+  n=0
   for f in $(ls -t "$HOME"/.codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -n 40); do
-    printf '%s\t%s\t%s\n' "$(stat -c %Y "$f" 2>/dev/null)" "$f" "$(head -c 8000 "$f" | head -n 1 | grep -o '"cwd":"[^"]*"' | head -n 1)"
+    n=$((n + 1)); t=""
+    # the newest ones: is a turn running, and the oldest command still waiting for approval
+    [ $n -le 12 ] && t=$(tail -c 262144 "$f" 2>/dev/null | awk '
+/"type":"task_started"/ { o = 1; split("", p); next }
+/"type":"(task_complete|turn_aborted)"/ { o = 0; split("", p); next }
+/"type":"(function|custom_tool)_call_output"/ { if (match($0, /"call_id":"[^"]*"/)) delete p[substr($0, RSTART, RLENGTH)]; next }
+/"type":"(function|custom_tool)_call"/ && /require_escalated/ {
+  if (match($0, /"call_id":"[^"]*"/)) { id = substr($0, RSTART, RLENGTH); w = ""; if (match($0, /"timestamp":"[^"]*"/)) w = substr($0, RSTART + 13, RLENGTH - 14); p[id] = w }
+}
+END { w = ""; for (k in p) if (w == "" || p[k] < w) w = p[k]; printf "%d %s", o, w }')
+    printf '%s\t%s\t%s\t%s\n' "$(stat -c %Y "$f" 2>/dev/null)" "$f" "$(head -c 8000 "$f" | head -n 1 | grep -o '"cwd":"[^"]*"' | head -n 1)" "$t"
   done ;;
 esac
 case "$seen" in *" omp "*)
@@ -159,6 +170,12 @@ type proc struct {
 type stored struct {
 	id, cwd, title string
 	created, mtime int64 // unix seconds
+	// Codex: a turn is running, and since when (unix seconds) a command has waited for the
+	// user's approval (0: none). Codex writes a command asking for more permission than the
+	// sandbox gives (sandbox_permissions "require_escalated") to its rollout before it asks,
+	// and the command's output only after the answer.
+	turn      bool
+	approving int64
 }
 
 // Result is what one probe found.
@@ -220,6 +237,9 @@ func parse(host string, out []byte, listedOC bool, prev Result, now int64) Resul
 			continue
 		}
 		s := stored{cwd: jsonField(f[2]), mtime: atoi(f[0])}
+		if len(f) > 3 {
+			s.turn, s.approving = codexTurn(f[3])
+		}
 		s.id, s.created = codexFile(f[1])
 		if s.id != "" {
 			stores["codex"] = append(stores["codex"], s)
@@ -343,13 +363,31 @@ func session(host string, p proc, st stored, now int64) claude.Session {
 	if s.Name == "" {
 		s.Name = filepath.Base(p.cwd)
 	}
-	// these harnesses report no status: a transcript written in the last few seconds means busy
-	if st.mtime > 0 && now-st.mtime < 8 {
+	// these harnesses report no status: a command waiting for approval (Codex) needs you, a
+	// running turn or a transcript written in the last few seconds means busy
+	switch {
+	case st.approving > 0 && now-st.approving >= 2: // approved by a rule within a second or so: not worth a flash
+		s.Status, s.UI, s.WaitingFor = "waiting", "waiting", "permission prompt"
+	case st.turn || st.approving > 0 || (st.mtime > 0 && now-st.mtime < 8):
 		s.Status, s.UI = "busy", "working"
-	} else {
+	default:
 		s.Status, s.UI = "idle", "idle"
 	}
 	return s
+}
+
+// codexTurn reads the script's "<turn running 0|1> <oldest waiting call's timestamp>".
+func codexTurn(v string) (turn bool, approving int64) {
+	f := strings.Fields(v)
+	if len(f) > 0 {
+		turn = f[0] == "1"
+	}
+	if len(f) > 1 {
+		if t, err := time.Parse(time.RFC3339Nano, f[1]); err == nil {
+			approving = t.Unix()
+		}
+	}
+	return
 }
 
 var (

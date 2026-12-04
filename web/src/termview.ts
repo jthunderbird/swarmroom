@@ -142,7 +142,7 @@ export class TermView {
     // Coming back into view (another tab, page or pane was shown) counts as use: someone is
     // looking at it now, so it fits its pane instead of keeping a size set while it was hidden.
     this.ro = new ResizeObserver(() => {
-      const shown = this.el.clientWidth >= 20 && this.el.clientHeight >= 20;
+      const shown = this.visible();
       if (shown && !this.shown) this.touched = Date.now();
       this.shown = shown;
       if (!this.opened) this.tryOpen();
@@ -155,8 +155,16 @@ export class TermView {
     requestAnimationFrame(() => this.tryOpen());
   }
 
+  /** Shown with a usable size. A hidden workspace or tab is not display:none (embedded pages keep
+   *  their scroll position) but squeezed, and a split pane in it keeps its minimum width (140 px):
+   *  a view there must neither fit to that sliver nor tell the terminal its size, or the view
+   *  someone is looking at follows it and draws the screen a few columns wide. */
+  private visible() {
+    return this.el.isConnected && this.el.clientWidth >= 20 && this.el.clientHeight >= 20 && !this.el.closest('[hidden]');
+  }
+
   private tryOpen() {
-    if (this.opened || this.closed || !this.el.isConnected || this.el.clientWidth < 20 || this.el.clientHeight < 20) return;
+    if (this.opened || this.closed || !this.visible()) return;
     this.term.open(this.el);
     this.opened = true;
     this.resize();
@@ -170,7 +178,7 @@ export class TermView {
 
   /** Fit to the pane and tell the terminal. `claim` makes this view the one that sets the size. */
   private resize(claim = true) {
-    if (!this.el.isConnected || this.el.clientWidth < 20 || this.el.clientHeight < 20) return;
+    if (!this.visible()) return;
     try { this.fit.fit(); } catch { return; }
     if (claim && this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'resize', cols: this.term.cols, rows: this.term.rows }));
@@ -180,7 +188,7 @@ export class TermView {
 
   /** Fit the pane now unless it already fits (a click or key in it, or the keyboard arriving). */
   private claimFit() {
-    if (!this.opened) return;
+    if (!this.opened || !this.visible()) return;
     const want = this.fit.proposeDimensions();
     // nothing to do only when this view fits its pane and the terminal has that size too
     const fits = want && want.cols === this.term.cols && want.rows === this.term.rows;
@@ -207,7 +215,8 @@ export class TermView {
     if (this.closed) return;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const base = location.pathname.replace(/[^/]*$/, '');
-    const size = this.opened ? `&cols=${this.term.cols}&rows=${this.term.rows}` : '';
+    // a hidden view attaches without a size: it would set the terminal to a size nobody sees
+    const size = this.opened && this.visible() && !this.following ? `&cols=${this.term.cols}&rows=${this.term.rows}` : '';
     const ws = new WebSocket(`${proto}//${location.host}${base}api/ws?id=${encodeURIComponent(this.id)}${size}`);
     ws.binaryType = 'arraybuffer';
     let first = true;

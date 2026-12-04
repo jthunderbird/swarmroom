@@ -97,6 +97,7 @@ type sessionFile struct {
 	SessionID       string `json:"sessionId"`
 	BridgeSessionID string `json:"bridgeSessionId"`
 	Status          string `json:"status"`
+	WaitingFor      string `json:"waitingFor"`
 	UpdatedAt       int64  `json:"updatedAt"`
 	StatusUpdatedAt int64  `json:"statusUpdatedAt"`
 }
@@ -303,6 +304,7 @@ func Merge(host string, active, agents []byte, files []byte, loggedIn bool) []Se
 	}
 	bridge := map[string]bool{}
 	fileStatus := map[string]string{}
+	fileWaiting := map[string]string{}
 	fileActivity := map[string]int64{}
 	dec := json.NewDecoder(bytes.NewReader(files))
 	for {
@@ -324,6 +326,7 @@ func Merge(host string, active, agents []byte, files []byte, loggedIn bool) []Se
 		}
 		if f.Status != "" {
 			fileStatus[f.SessionID] = f.Status
+			fileWaiting[f.SessionID] = f.WaitingFor
 		}
 		fileActivity[f.SessionID] = max(f.StatusUpdatedAt, f.UpdatedAt)
 	}
@@ -348,6 +351,11 @@ func Merge(host string, active, agents []byte, files []byte, loggedIn bool) []Se
 		// dropped to a shell (Ctrl+Z, or a `!` command) as busy although no turn is running.
 		if fileStatus[s.SessionID] == "shell" && s.Status == "busy" {
 			s.Status, s.WaitingFor = "idle", "shell"
+		}
+		// It also says what a waiting session waits for (a permission prompt, a sandbox request,
+		// a question), which `claude agents` leaves out.
+		if fileStatus[s.SessionID] == "waiting" && s.Running {
+			s.Status, s.WaitingFor = "waiting", fileWaiting[s.SessionID]
 		}
 		s.UI = uiState(s, loggedIn)
 		s.Activity = max(fileActivity[s.SessionID], s.StartedAt)
@@ -375,6 +383,9 @@ func uiState(s Session, loggedIn bool) string {
 		return "stale"
 	case !loggedIn:
 		return "loggedout"
+	// a dialog the user opened (/config, /model) is not Claude Code asking for anything
+	case s.WaitingFor == "dialog open":
+		return "idle"
 	case s.WaitingFor == "permission prompt" || s.Status == "waiting":
 		return "waiting"
 	case s.Status == "busy":

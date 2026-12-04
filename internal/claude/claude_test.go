@@ -124,3 +124,20 @@ func TestInteractiveArgs(t *testing.T) {
 		t.Fatalf("args = %q", a)
 	}
 }
+
+// Claude Code 2.1.33x: `claude agents --json` has no waitingFor; the session file has it.
+func TestMergeWaitingFromFile(t *testing.T) {
+	act := `[{"pid":20,"sessionId":"a-1","kind":"interactive","status":"idle"},{"pid":21,"sessionId":"b-2","kind":"interactive","status":"idle"},{"pid":22,"sessionId":"c-3","kind":"interactive","status":"busy"}]`
+	fs := `{"pid":20,"sessionId":"a-1","status":"waiting","waitingFor":"sandbox request"}
+{"pid":21,"sessionId":"b-2","status":"waiting","waitingFor":"dialog open"}
+{"pid":22,"sessionId":"c-3","status":"waiting","waitingFor":"permission prompt"}
+`
+	got := map[string]string{}
+	for _, s := range Merge("h", []byte(act), []byte(act), []byte(fs), true) {
+		got[s.SessionID] = s.UI + "|" + s.WaitingFor
+	}
+	want := map[string]string{"a-1": "waiting|sandbox request", "b-2": "idle|dialog open", "c-3": "waiting|permission prompt"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
