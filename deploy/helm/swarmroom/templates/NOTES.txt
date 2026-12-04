@@ -1,0 +1,15 @@
+swarmroom {{ .Values.image.tag | default .Chart.AppVersion }} is starting.
+
+{{- if .Values.ingress.enabled }}
+Open: {{ range .Values.ingress.hosts }}http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}/ {{ end }}
+{{- else }}
+Open it through a port forward:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "swarmroom.fullname" . }} {{ .Values.service.port }}
+  then http://localhost:{{ .Values.service.port }}/
+{{- end }}
+
+swarmroom has no login of its own: whoever reaches it gets terminals in this pod and on every
+host it knows. Keep it behind an authenticating proxy.
+
+First run: open a terminal in swarmroom and run `claude` once to log in (or set
+ANTHROPIC_API_KEY through `env`). The login is kept on the home volume.

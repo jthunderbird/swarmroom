@@ -81,6 +81,8 @@ type Status struct {
 	Ready   bool   `json:"ready"`
 	Error   string `json:"error,omitempty"`
 	Checked string `json:"checked,omitempty"` // RFC 3339
+	// Note says why a release build does not update itself (it runs from a container image).
+	Note string `json:"note,omitempty"`
 }
 
 // Updater checks for and fetches new releases of the program at Exe.
@@ -102,6 +104,10 @@ func New(current, exe string) *Updater {
 	u.st = Status{Current: current}
 	if api := os.Getenv("SWARMROOM_UPDATE_API"); api != "" { // tests: a fake GitHub
 		u.API = strings.TrimSuffix(api, "/")
+	}
+	if os.Getenv("SWARMROOM_NO_UPDATE") == "1" { // a container: a new image updates it
+		u.st.Note = "Updated by pulling a new container image"
+		return u
 	}
 	if IsRelease(current) && exe != "" {
 		if err := writable(filepath.Dir(exe)); err != nil {

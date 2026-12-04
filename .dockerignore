@@ -1,0 +1,13 @@
+.git
+.claude
+dist
+swarmroom
+swarmroom.exe
+web/node_modules
+internal/server/dist/*
+!internal/server/dist/.keep
+internal/pad/bundle/*
+!internal/pad/bundle/.keep
+internal/agent/bundle/*
+!internal/agent/bundle/.keep
+deploy

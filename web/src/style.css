@@ -138,7 +138,8 @@ body{display:flex;flex-direction:column;height:100vh;height:100dvh}
 
 /* ---------- main ---------- */
 #main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
-#topbar{height:40px;flex:none;display:flex;align-items:center;gap:6px;padding:0 8px 0 12px;border-bottom:1px solid var(--border);background:var(--side);user-select:none}
+/* three columns: the search sits in the middle of the window whatever is at either side */
+#topbar{height:40px;flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:6px;padding:0 8px 0 12px;border-bottom:1px solid var(--border);background:var(--side);user-select:none}
 #topbar .brandbtn{flex:none;display:flex;align-items:center;gap:8px;padding:4px 6px}
 #topbar .brandbtn b{font-weight:650;letter-spacing:-.01em;font-size:13.5px}
 #topbar .logo{width:22px;height:22px;border-radius:6px}
@@ -146,7 +147,9 @@ body{display:flex;flex-direction:column;height:100vh;height:100dvh}
 #topbar .crumb .sep{color:var(--faint)}
 #topbar .crumb .nm{color:var(--text);font-weight:550;overflow:hidden;text-overflow:ellipsis}
 #topbar .crumb .cwd{color:var(--faint);overflow:hidden;text-overflow:ellipsis;font-size:12px}
-#topbar .topsearch{flex:0 1 auto;height:28px;gap:14px}
+#topbar .tside{display:flex;align-items:center;gap:6px;min-width:0;height:100%}
+#topbar .tside.right{justify-content:flex-end}
+#topbar .topsearch{height:28px;gap:14px;width:clamp(180px,36vw,560px);min-width:0}
 .updbtn{display:flex;align-items:center;gap:6px;height:26px;padding:0 10px;margin-right:4px;border-radius:7px;background:var(--accent-bg);color:var(--accent);font-weight:600;font-size:12px;white-space:nowrap}
 .updbtn:hover{background:var(--accent);color:#fff}
 #topbar .topsearch span{flex:0 1 auto;min-width:0}
@@ -549,3 +552,12 @@ select.hivehost{margin-left:8px;background:var(--panel);border:1px solid var(--b
 .bw-note .card p{margin:8px 0 12px;color:var(--muted)}
 .bw-note .card .sub{font-size:12px;margin-top:10px}
 body.dragging .bw-view{pointer-events:none}
+
+/* new session: folder completion under the Folder field */
+.fpick{position:fixed;z-index:1000;overflow:auto;background:var(--elev);border:1px solid var(--border2);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);padding:4px}
+.fpick .fphead{padding:4px 8px 6px;color:var(--faint);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fpick .fprow{display:flex;align-items:center;gap:8px;width:100%;padding:5px 8px;border-radius:6px;text-align:left;font-size:12.5px}
+.fpick .fprow:hover,.fpick .fprow.on{background:var(--hover)}
+.fpick .fprow .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fpick .fpic{color:var(--faint);font-size:10px}
+.fpick .fpnote{padding:6px 8px;color:var(--faint);font-size:12px}

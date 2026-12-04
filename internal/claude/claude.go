@@ -48,6 +48,9 @@ type Session struct {
 	// UI is the single status the sidebar shows:
 	// working | waiting | idle | stale | failed | loggedout | offline
 	UI string `json:"ui"`
+	// Background is the work that keeps an otherwise idle session working: "shell" (a command
+	// it started, a monitor) or "subagent" (see background.go).
+	Background string `json:"background,omitempty"`
 	// Held is the swarmroom terminal holding this session (it runs in swarmroom's agent).
 	Held string `json:"held,omitempty"`
 	// Harness is the coding agent: "" for Claude Code, else codex, opencode or omp
@@ -99,7 +102,8 @@ type sessionFile struct {
 }
 
 const probeScript = `command -v claude >/dev/null 2>&1 || { echo "@@NOCLAUDE@@"; exit 0; }
-echo "@@ACTIVE@@"; claude agents --json 2>/dev/null
+act=$(claude agents --json 2>/dev/null)
+echo "@@ACTIVE@@"; printf '%s\n' "$act"
 all=$(claude agents --json --all 2>/dev/null)
 echo "@@AGENTS@@"; printf '%s\n' "$all"
 echo "@@FILES@@"; for f in "$HOME"/.claude/sessions/*.json; do [ -f "$f" ] && cat "$f" && echo; done
@@ -109,6 +113,8 @@ for sid in $(printf '%s' "$all" | grep -o '"sessionId": *"[^"]*"' | sed 's/.*"\(
     [ -f "$f" ] && printf '%s %s\n' "$sid" "$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")"
   done
 done
+echo "@@SHELLS@@"; ` + ShellParentsScript + `
+echo "@@SUBAGENTS@@"; printf '%s' "$act" | grep -o '"sessionId": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | sort -u | ` + subagentScript + `
 echo "@@AUTH@@"; claude auth status 2>/dev/null
 echo "@@VER@@"; claude --version 2>/dev/null
 if [ -n "${SR_TITLES:-}" ]; then
@@ -137,6 +143,8 @@ func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]stri
 	snap := Snapshot{At: start, Titles: known}
 	var active, agents, files, auth, ver []byte
 	mtimes := map[string]int64{}
+	var shells map[int]bool
+	var subs map[string]bool
 	if h.Local() {
 		bin := hosts.ClaudeBin()
 		out, err := run(ctx, exec.CommandContext(ctx, bin, "agents", "--json", "--all"))
@@ -149,6 +157,8 @@ func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]stri
 		agents = out
 		active, _ = run(ctx, exec.CommandContext(ctx, bin, "agents", "--json"))
 		files = readSessionFiles()
+		shells = LocalShellParents(ctx)
+		subs = localSubagents(sessionIDs(active), time.Now())
 		mtimes = localMtimes(agents)
 		auth, _ = run(ctx, exec.CommandContext(ctx, bin, "auth", "status"))
 		ver, _ = run(ctx, exec.CommandContext(ctx, bin, "--version"))
@@ -180,6 +190,13 @@ func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]stri
 				mtimes[sid] = sec * 1000
 			}
 		}
+		shells = ParsePids(section(out, "SHELLS"))
+		subs = map[string]bool{}
+		for _, l := range strings.Split(string(section(out, "SUBAGENTS")), "\n") {
+			if l = strings.TrimSpace(l); l != "" {
+				subs[l] = true
+			}
+		}
 		if titles {
 			known = parseTitleLines(section(out, "TITLES"))
 		}
@@ -190,6 +207,7 @@ func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]stri
 	snap.LoggedIn = parseLoggedIn(auth)
 	snap.Version = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(string(ver)), "(Claude Code)"))
 	snap.Sessions = Merge(h.ID, active, agents, files, snap.LoggedIn)
+	MarkBackground(snap.Sessions, shells, subs)
 	for i := range snap.Sessions {
 		if t := mtimes[snap.Sessions[i].SessionID]; t > snap.Sessions[i].Activity {
 			snap.Sessions[i].Activity = t
