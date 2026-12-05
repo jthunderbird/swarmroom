@@ -241,8 +241,14 @@ function focusedSession(): Session | null {
   if (f?.v.k === 'session') return findSession(f.v.host, f.v.id);
   if (f?.v.k === 'hive' && f.v.host && f.v.id) return findSession(f.v.host, f.v.id);
   if (f?.v.k === 'empty' && f.v.from) return findSession(f.v.from.host, f.v.from.id);
-  if (current.includes('|')) { const [h, sid] = current.split('|'); return findSession(h, sid); } // the workspace's session
-  return null;
+  return wsSession();
+}
+/** The session whose workspace is shown (null on the home workspace). Terminals and file browsers
+ *  opened in it start in its folder. */
+function wsSession(): Session | null {
+  if (!current.includes('|')) return null;
+  const [h, sid] = current.split('|');
+  return findSession(h, sid);
 }
 // what the dot means, with the work that keeps an otherwise idle session working
 const stateText = (s: Session) => LABEL[s.ui] + (s.background === 'shell' ? ': a command is still running' : s.background === 'subagent' ? ': a subagent is still running' : '');
@@ -290,7 +296,9 @@ function sessionItem(s: Session) {
   const cur = current === wsKeyOf(s);
   const dim = s.ui === 'stale' || s.ui === 'offline' || s.ui === 'failed';
   // "working" is the pulsing green dot; the other states get a word
-  const badge = s.ui === 'idle' || s.ui === 'working' ? '' : `<span class="badge ${s.ui} hideonhover">${LABEL[s.ui]}</span>`;
+  const act = actingOn(s);
+  const badge = act ? `<span class="badge working hideonhover"><span class="spinner"></span> ${act.verb === 'respawn' ? 'Respawning' : act.verb === 'rm' ? 'Removing' : 'Stopping'}</span>`
+    : s.ui === 'idle' || s.ui === 'working' ? '' : `<span class="badge ${s.ui} hideonhover">${LABEL[s.ui]}</span>`;
   return `<div class="item ${cur ? 'cur' : ''} ${dim ? 'dim' : ''}" data-act="open" data-host="${esc(s.host)}" data-id="${esc(s.id)}" title="${esc(s.name)} · ${esc(s.cwd)}">
     <span class="sdot st ${s.ui}" title="${esc(stateText(s))}"></span>
     <div class="body">
@@ -310,8 +318,8 @@ function hostHead(h: HostState) {
   const ok = h.reachable, lat = !h.polled ? '…' : !ok ? 'offline' : h.local ? '' : h.latencyMs + ' ms';
   const warn = noTools(h) ? 'no coding tools' : ok && !h.noClaude && !h.loggedIn ? 'logged out' : '';
   const warnTip = noTools(h) ? `None of the supported coding tools (${SUPPORTED}) is installed on ${h.name}.` : 'Claude Code is not signed in on this host.';
-  const login = h.needsLogin ? `<button class="badge loggedout" data-act="hostlogin" data-id="${esc(h.id)}" title="${esc(h.error || '')}">${ic('login', 'xs')} log in</button>` : '';
-  return `<div class="hosthead" data-act="togglehost" data-id="${esc(h.id)}" title="${esc(h.error || h.ssh || 'this computer')}">${ic('chev', 'xs chev')}${ic(h.local ? 'laptop' : 'server', 'sm')}
+  const login = h.needsLogin ? `<button class="badge loggedout" data-act="hostlogin" data-id="${esc(h.id)}" title="${esc(h.errorDetail || h.error || '')}">${ic('login', 'xs')} log in</button>` : '';
+  return `<div class="hosthead" data-act="togglehost" data-id="${esc(h.id)}" title="${esc(h.errorDetail || h.error || h.ssh || 'this computer')}">${ic('chev', 'xs chev')}${ic(h.local ? 'laptop' : 'server', 'sm')}
     <span class="nm">${esc(h.name)}</span><span class="hdot ${ok || !h.polled ? '' : 'down'}"></span>
     ${warn ? `<span class="badge loggedout" style="margin-left:4px" title="${esc(warnTip)}">${warn}</span>` : ''}
     ${login}
@@ -323,7 +331,7 @@ function hostHead(h: HostState) {
 }
 function hostBlock(h: HostState) {
   return `<div class="host ${closedHosts.has(h.id) ? 'closed' : ''}">${hostHead(h)}
-    <div class="items">${h.sessions.map(sessionItem).join('') || `<div class="none">${h.polled ? (h.reachable ? 'No sessions' : esc(h.error || 'unreachable')) : 'Checking…'}</div>`}</div></div>`;
+    <div class="items">${h.sessions.map(sessionItem).join('') || `<div class="none"${h.errorDetail ? ` title="${esc(h.errorDetail)}"` : ''}>${h.polled ? (h.reachable ? 'No sessions' : esc(h.error || 'unreachable') + (h.errorDetail && h.errorDetail !== h.error ? ' <span class="more">(hover for details)</span>' : '')) : 'Checking…'}</div>`}</div></div>`;
 }
 /** This computer under "Local", then the SSH hosts under "Hosts" (where you add one). */
 function hostGroups() {
@@ -425,7 +433,7 @@ function bodyKey(v: View): string {
     case 'session': {
       const s = findSession(v.host, v.id);
       const t = s ? takeovers.get(takeKey(s.host, s.sessionId)) : undefined;
-      return `s|${v.host}|${v.id}|${sessionMode(v)}|${heldTerm(v.host, v.id, s) ?? ''}|${t ? t.state + (t.msg ?? '') : ''}`;
+      return `s|${v.host}|${v.id}|${sessionMode(v)}|${heldTerm(v.host, v.id, s) ?? ''}|${t ? t.state + (t.msg ?? '') : ''}|${actingOn(s)?.verb ?? ''}`;
     }
     case 'term': return `t|${v.id}|${termOf(v.id) ? 'ok' : S && !termPending(v.id) ? 'gone' : 'loading'}`;
     case 'pad': return 'pad';
@@ -584,6 +592,10 @@ function makeBody(l: Leaf, key: string): Body {
         el.innerHTML = card(`${esc(s.name)} is open in another terminal`, `${t?.state === 'error' ? `<span class="errtext">${esc(t.msg)}</span><br>` : ''}To show it here, swarmroom closes it in that terminal (pid ${s.pid}) and resumes it here, with the same conversation${s.rc ? ' and Remote Control' : ''}.`,
           `<button class="btn primary" data-act="take" data-leaf="${l.id}">${ic('session', 'sm')} Open it here</button>`, s.ui);
       }
+    } else if (mode === 'stale' && s && actingOn(s)) {
+      const a = actingOn(s)!;
+      el.innerHTML = card(`${a.verb === 'respawn' ? 'Respawning' : a.verb === 'rm' ? 'Removing' : 'Stopping'} ${esc(s.name)}…`,
+        `<span class="spinner"></span> ${a.verb === 'respawn' ? `<code>claude respawn</code> is starting it again from its conversation on ${hn}. This can take a minute; the session opens here when it runs.` : 'Waiting for Claude Code…'} <span class="actsecs" data-since="${a.at}"></span>`, '', 'working');
     } else if (mode === 'stale' && s) {
       el.innerHTML = card(`${esc(s.name)} is ${s.state === 'failed' ? 'failed' : 'parked'}`, 'The background session is no longer running (finished, stopped, or stopped by the supervisor after about an hour unattached). Its conversation is on disk; respawning picks it up where it left off.',
         `<button class="btn primary" data-act="sact" data-verb="respawn" data-host="${esc(v.host)}" data-id="${esc(s.id)}">${ic('refresh', 'sm')} Respawn</button><button class="btn ghost danger" data-act="sact" data-verb="rm" data-host="${esc(v.host)}" data-id="${esc(s.id)}">Remove</button>`, 'stale');
@@ -640,7 +652,7 @@ function makeBody(l: Leaf, key: string): Body {
 }
 function emptyHTML(l: Leaf) {
   const v = l.v as Extract<View, { k: 'empty' }>;
-  const from = v.from ? findSession(v.from.host, v.from.id) : null;
+  const from = (v.from ? findSession(v.from.host, v.from.id) : null) ?? wsSession();
   const list = allSessions().filter(x => x.ui !== 'offline').slice(0, 8);
   return `<div class="empty" style="overflow:auto"><div style="width:100%"><h4 style="margin-bottom:10px">Open in this pane</h4>
     ${list.length ? `<div class="launch-sess">${list.map(x => `<button data-act="fillsess" data-host="${esc(x.host)}" data-id="${esc(x.id)}" data-leaf="${l.id}"><span class="sdot ${x.ui}"></span><span class="nm">${esc(x.name)}</span>${rcPill(x)}<small>${esc(hostOf(x.host)?.name ?? '')}</small></button>`).join('')}</div>` : ''}
@@ -648,7 +660,7 @@ function emptyHTML(l: Leaf) {
       ${from ? `<button data-act="fill" data-k="hive" data-host="${esc(from.host)}" data-id="${esc(from.id)}" data-leaf="${l.id}"><span style="color:var(--hive)">${ic('hive')}</span><b>Hivewire · this session</b><small>${esc(from.name)}</small></button>`
       : `<button data-act="fill" data-k="hive" data-leaf="${l.id}"><span style="color:var(--hive)">${ic('hive')}</span><b>Hivewire</b><small>All live subagents</small></button>`}
       <button data-act="fill" data-k="pad" data-leaf="${l.id}"><span style="color:var(--pad)">${ic('pad')}</span><b>Promptpad</b><small>Your unsent prompts</small></button>
-      <button data-act="fill" data-k="files" data-host="${esc(from?.host ?? 'local')}" data-leaf="${l.id}">${ic('folder')}<b>Files</b><small>${esc(hostOf(from?.host ?? 'local')?.name ?? 'This computer')}</small></button>
+      <button data-act="fill" data-k="files" data-host="${esc(from?.host ?? 'local')}" data-leaf="${l.id}">${ic('folder')}<b>Files</b><small>${from ? `On ${esc(hostOf(from.host)?.name)} in ${esc(base(from.cwd))}` : esc(hostOf('local')?.name ?? 'This computer')}</small></button>
       <button data-act="fill" data-k="browser" data-host="${esc(from?.host ?? 'local')}" data-leaf="${l.id}">${ic('globe')}<b>Browser</b><small>On ${esc(hostOf(from?.host ?? 'local')?.name ?? 'this computer')}</small></button>
       <button data-act="fill" data-k="term" data-leaf="${l.id}">${ic('term')}<b>Terminal</b><small>${from ? `On ${esc(hostOf(from.host)?.name)} in ${esc(base(from.cwd))}` : 'On this computer'}</small></button>
       <button data-act="newsession">${ic('plus')}<b>New session</b><small>Any host</small></button>
@@ -984,7 +996,7 @@ document.addEventListener('auxclick', (e) => {
 
 function splitMenu(btn: Element, lid: string) {
   const l = findLeaf(lid)!;
-  const sess = l.v.k === 'session' ? findSession(l.v.host, l.v.id) : null;
+  const sess = (l.v.k === 'session' ? findSession(l.v.host, l.v.id) : null) ?? wsSession();
   const host = sess?.host ?? (l.v.k === 'term' ? termOf(l.v.id)?.host : undefined) ?? 'local';
   const html = `<div class="mseg"><button class="${splitDir === 'row' ? 'on' : ''}" data-pact="dir" data-d="row">${ic('right', 'sm')} Right</button><button class="${splitDir === 'col' ? 'on' : ''}" data-pact="dir" data-d="col">${ic('down', 'sm')} Down</button><button class="${splitDir === 'tab' ? 'on' : ''}" data-pact="dir" data-d="tab" title="Open it as another tab of this pane">${ic('tab', 'sm')} Tab</button></div>
     <div class="msep"></div>
@@ -1011,7 +1023,7 @@ function splitMenu(btn: Element, lid: string) {
     if (a === 'hive-this' && sess) return splitLeaf(lid, splitDir, { k: 'hive', host: sess.host, id: sess.id });
     if (a === 'hive') return splitLeaf(lid, splitDir, { k: 'hive' });
     if (a === 'pad') return splitLeaf(lid, splitDir, { k: 'pad' });
-    if (a === 'files') return splitLeaf(lid, splitDir, { k: 'files', host });
+    if (a === 'files') return splitLeaf(lid, splitDir, { k: 'files', host, path: sess?.host === host ? sess.cwd : undefined });
     if (a === 'browser') return splitLeaf(lid, splitDir, newBrowser(host));
     if (a === 'sess') return splitLeaf(lid, splitDir, { k: 'session', host: b.dataset.host!, id: b.dataset.id! });
     if (a === 'term') {
@@ -1084,10 +1096,32 @@ async function openShell(host: string, cwd?: string): Promise<TermInfo | null> {
     return t;
   } catch (e) { toast('Could not open a terminal: ' + errMsg(e), 'err'); return null; }
 }
+/** Sessions with a stop, respawn or remove under way ("host|id"): `claude respawn` can take a
+ *  minute, so the session's pane says so instead of looking like nothing happened. */
+const acting = new Map<string, { verb: string; at: number }>();
+const actKey = (host: string, id: string) => host + '|' + id;
+function actingOn(s: Session | null) {
+  if (!s) return undefined;
+  const a = acting.get(actKey(s.host, s.id));
+  // a respawn is over once the session runs again (or after 3 minutes, whatever happened)
+  if (a && ((a.verb === 'respawn' && s.running) || Date.now() - a.at > 180_000)) { acting.delete(actKey(s.host, s.id)); return undefined; }
+  return a;
+}
 async function sessionAction(host: string, id: string, verb: 'stop' | 'respawn' | 'rm') {
-  try { await api.action(host, id, verb); toast({ stop: 'Stopped', respawn: 'Respawned', rm: 'Removed' }[verb] + ' ' + esc(findSession(host, id)?.name ?? id)); }
-  catch (e) { toast(errMsg(e), 'err'); }
-  poll();
+  const k = actKey(host, id);
+  if (acting.has(k)) return;
+  const name = esc(findSession(host, id)?.name ?? id);
+  acting.set(k, { verb, at: Date.now() });
+  renderSide(); refreshPanes();
+  toast({ stop: `Stopping ${name}…`, respawn: `Respawning ${name}… this can take a minute`, rm: `Removing ${name}…` }[verb]);
+  try {
+    await api.action(host, id, verb);
+    toast({ stop: 'Stopped', respawn: 'Respawned', rm: 'Removed' }[verb] + ' ' + name);
+    if (verb === 'respawn') acting.set(k, { verb, at: Date.now() }); // until it shows as running
+    else acting.delete(k);
+  } catch (e) { acting.delete(k); toast(errMsg(e), 'err'); }
+  await poll();
+  renderSide(); refreshPanes();
 }
 
 // ================= modals =================
@@ -1454,13 +1488,14 @@ document.addEventListener('click', async e => {
       const l = findLeaf(t.dataset.leaf!)!;
       const k = t.dataset.k;
       const from = l.v.k === 'empty' ? l.v.from : undefined;
+      // in a session's workspace a terminal or file browser starts in that session's folder
+      const s = (from ? findSession(from.host, from.id) : null) ?? wsSession();
       if (k === 'term') {
-        const s = from ? findSession(from.host, from.id) : null;
         const tt = await openShell(s?.host ?? 'local', s?.cwd);
         if (!tt) return;
         l.v = { k: 'term', id: tt.id };
       } else if (k === 'pad') l.v = { k: 'pad' };
-      else if (k === 'files') l.v = { k: 'files', host: host || 'local' };
+      else if (k === 'files') { const fh = host || 'local'; l.v = { k: 'files', host: fh, path: s?.host === fh ? s.cwd : undefined }; }
       else if (k === 'browser') l.v = newBrowser(host || 'local');
       else l.v = host && id ? { k: 'hive', host, id } : { k: 'hive' };
       focus = l.id; renderAll(); focusBody(l.id); break;
@@ -1531,6 +1566,8 @@ function driveTakeovers() {
   }
 }
 let polling = false;
+// how long a respawn has been going, in its pane
+setInterval(() => { for (const e of $$<HTMLElement>('.actsecs')) e.textContent = `(${Math.round((Date.now() - +e.dataset.since!) / 1000)} s)`; }, 1000);
 async function poll(force = false) {
   if (polling && !force) return;
   polling = true;

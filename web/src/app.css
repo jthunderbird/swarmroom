@@ -46,3 +46,7 @@ img.logo{width:44px;height:44px;margin:-6px -4px -6px -6px;border-radius:0;backg
 /* Panes never shrink to nothing however deep the splits go. */
 .split.row>.cell{min-width:140px}
 .split.col>.cell{min-height:90px}
+.none .more{color:var(--muted)}
+.badge .spinner{display:inline-block;width:9px;height:9px;border-width:1.5px;vertical-align:-1px;margin-right:2px}
+.card p .spinner{display:inline-block;vertical-align:-2px;margin-right:4px}
+.card .actsecs{color:var(--faint)}

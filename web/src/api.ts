@@ -14,7 +14,7 @@ export interface UsageWindow { label: string; pct: number; resetsAt: number }
 export interface Tool { id: string; name: string; version?: string; signedIn: boolean; plan?: string; windows?: UsageWindow[]; estimated?: boolean; spend?: { label: string; tokens: number; cost: number }[]; ctx?: { id: string; pct: number; at: number }[] }
 export interface HostState {
   id: string; name: string; ssh?: string; local: boolean; polled: boolean; auth: string; needsLogin: boolean;
-  reachable: boolean; error?: string; noClaude?: boolean; loggedIn: boolean; version?: string; latencyMs: number;
+  reachable: boolean; error?: string; errorDetail?: string; noClaude?: boolean; loggedIn: boolean; version?: string; latencyMs: number;
   agent: boolean; // swarmroom's agent there is connected
   agentError?: string; // the agent there stopped answering
   agentPending?: boolean; // swarmroom just started and is still connecting to the agent there

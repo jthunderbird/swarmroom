@@ -23,6 +23,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -130,6 +131,11 @@ func connectAgent(h hosts.Host) (*agent.Client, string, error) {
 	defer cancel()
 	out, err := h.Script(ctx, "uname -sm").Output()
 	if err != nil {
+		// ssh says why on stderr (host key changed, refused, timed out): "exit status 255" alone does not
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && len(bytes.TrimSpace(ee.Stderr)) > 0 {
+			return nil, "", fmt.Errorf("ssh: %s (%v)", strings.TrimSpace(string(ee.Stderr)), err)
+		}
 		return nil, "", fmt.Errorf("ssh: %v", err)
 	}
 	goos, goarch := platformOf(strings.TrimSpace(string(out)))
