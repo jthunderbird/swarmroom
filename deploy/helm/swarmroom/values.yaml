@@ -64,6 +64,10 @@ podSecurityContext:
   runAsUser: 1000
   runAsGroup: 1000
   fsGroup: 1000
+  # change ownership and permissions on the volume only when its top folder does not match:
+  # with the default (Always) the kubelet adds group read and write to every file at each start,
+  # which made ssh refuse swarmroom's key (swarmroom also tightens it itself)
+  fsGroupChangePolicy: OnRootMismatch
 
 securityContext:
   allowPrivilegeEscalation: false
