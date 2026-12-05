@@ -167,9 +167,36 @@ export class TermView {
     if (this.opened || this.closed || !this.visible()) return;
     this.term.open(this.el);
     this.opened = true;
+    this.keyboard = this.kb;
     this.resize();
     if (!this.ws) this.connect();
     if (this.wantFocus) this.term.focus();
+  }
+
+  /** On a phone: false keeps the on-screen keyboard away when the terminal is tapped (a session
+   *  is typed into through the composer instead); true is the usual terminal keyboard. */
+  get keyboard() { return this.kb; }
+  set keyboard(on: boolean) {
+    this.kb = on;
+    const ta = this.term.textarea;
+    if (ta) ta.inputMode = on ? 'text' : 'none';
+  }
+  private kb = true;
+
+  /** Keys as if typed (the phone key row). */
+  keys(s: string) {
+    this.touched = Date.now();
+    this.claimFit();
+    this.send(new TextEncoder().encode(s));
+  }
+
+  /** Text as the program's paste (bracketed when it asked for that, so a newline stays a newline),
+   *  then Enter a moment later, once the program has taken the paste in. */
+  submit(text: string) {
+    this.touched = Date.now();
+    this.claimFit();
+    this.term.paste(text);
+    setTimeout(() => this.send(new TextEncoder().encode('\r')), 150);
   }
 
   setTheme(light: boolean) { this.term.options.theme = termTheme(light); }

@@ -50,3 +50,24 @@ img.logo{width:44px;height:44px;margin:-6px -4px -6px -6px;border-radius:0;backg
 .badge .spinner{display:inline-block;width:9px;height:9px;border-width:1.5px;vertical-align:-1px;margin-right:2px}
 .card p .spinner{display:inline-block;vertical-align:-2px;margin-right:4px}
 .card .actsecs{color:var(--faint)}
+
+/* ===== phone view ===== */
+/* the app fits the area the on-screen keyboard leaves free */
+body.phone{position:fixed;left:0;right:0;top:var(--vvtop,0);height:var(--vvh,100dvh)}
+/* home is the session list, full width */
+body.phone.athome #side{position:static;transform:none;width:100%;max-width:none;box-shadow:none;transition:none;flex:1}
+body.phone.athome #main{display:none}
+body.phone.athome #scrim{display:none!important}
+body.phone .pswitch{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;min-width:0;flex:1}
+body.phone .pswitch .ptab{flex:none;max-width:150px}
+.pbar{flex:none;border-top:1px solid var(--border);background:var(--elev);padding:5px 6px calc(5px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:5px}
+.keyrow{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
+.keyrow button{flex:1 1 0;min-width:30px;height:34px;padding:0;border-radius:7px;border:1px solid var(--border2);background:var(--panel);color:var(--text);font:500 12px/1 'JetBrains Mono',monospace;touch-action:manipulation}
+.keyrow button:active{background:var(--accent-bg)}
+.cbar{display:flex;gap:6px;align-items:center}
+.cmsg{flex:1;min-width:0;height:38px;text-align:left;padding:0 12px;border-radius:19px;border:1px solid var(--border2);background:var(--panel);color:var(--faint);font:14px/1 Inter,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cmsg.draft{color:var(--text)}
+.composer{position:fixed;left:0;right:0;top:var(--vvtop,0);height:var(--vvh,100dvh);z-index:90;background:var(--bg);display:flex;flex-direction:column}
+.composer .chead{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border);background:var(--elev)}
+.composer .chead .sp{flex:1}
+.composer textarea{flex:1;margin:0;border:0;outline:0;resize:none;padding:12px;background:var(--panel);color:var(--text);font:16px/1.45 Inter,system-ui,sans-serif}
