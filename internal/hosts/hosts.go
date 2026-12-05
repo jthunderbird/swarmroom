@@ -64,6 +64,7 @@ func (h Host) sshArgs(tty, batch bool) []string {
 	// accept-new: trust a host's key the first time (like answering "yes" once), refuse if it changes.
 	a := []string{"-o", "ServerAliveInterval=15", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new"}
 	if h.Key {
+		privateKey()
 		a = append(a, "-i", KeyPath())
 	}
 	if h.Password != "" {
@@ -123,6 +124,15 @@ const (
 	AskpassEnv  = "SWARMROOM_ASKPASS"
 	PasswordEnv = "SWARMROOM_SSH_PASSWORD"
 )
+
+// privateKey makes swarmroom's key readable by its user only again. ssh refuses a key that others
+// can read ("UNPROTECTED PRIVATE KEY FILE"), and a volume mounted with a group (Kubernetes
+// fsGroup) gets group read and write added to every file each time the pod starts.
+func privateKey() {
+	if fi, err := os.Stat(KeyPath()); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		_ = os.Chmod(KeyPath(), 0o600)
+	}
+}
 
 // KeyPath is swarmroom's own SSH private key (created by EnsureKey).
 func KeyPath() string {

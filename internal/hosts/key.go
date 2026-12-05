@@ -20,6 +20,7 @@ func EnsureKey() (string, error) {
 	priv := KeyPath()
 	if b, err := os.ReadFile(priv + ".pub"); err == nil {
 		if _, err := os.Stat(priv); err == nil {
+			privateKey()
 			return strings.TrimSpace(string(b)), nil
 		}
 	}
