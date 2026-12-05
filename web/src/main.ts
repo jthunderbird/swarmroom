@@ -1317,11 +1317,16 @@ function settings() {
   $('#stUpdCheck')?.addEventListener('click', async () => {
     try { await api.update('check'); } catch (e) { toast(errMsg(e), 'err'); return; }
     $('#stUpdLine')!.textContent = 'Checking…';
-    for (let i = 0; i < 30; i++) {
+    const asked = Date.now();
+    // until the check is done: ready, failed, or checked with nothing to download (a download of
+    // about 30 MB, scanned by antivirus on Windows, can take a while)
+    for (let i = 0; i < 300; i++) {
       await new Promise(r => setTimeout(r, 1000));
       await poll(true);
       if (!$('#stUpdLine')) return;
-      if (S?.update?.ready || S?.update?.error || (S?.update?.checked && Date.now() - Date.parse(S.update.checked) < 30000)) { settings(); return; }
+      const u = S?.update;
+      if (u?.downloading) { $('#stUpdLine')!.textContent = updateLine(); continue; }
+      if (u?.ready || u?.error || (u?.checked && Date.parse(u.checked) >= asked - 2000)) { settings(); return; }
     }
   });
   $('#veil .themes')!.addEventListener('click', e => {
@@ -1349,9 +1354,11 @@ function updateLine(): string {
   if (!u) return `Version ${esc(S?.version || '')}.`;
   if (!u.enabled) return `Version ${esc(u.current)}. ${u.note ? esc(u.note) + '.' : u.error ? esc(u.error) + '.' : 'A development build: it does not update itself.'}`;
   if (u.ready) return `Version ${esc(u.current)}. ${esc(u.latest || '')} is downloaded and ready.`;
+  if (u.downloading) return `Version ${esc(u.current)}. Downloading ${esc(u.latest || 'the new version')}…`;
   if (u.error) return `Version ${esc(u.current)}. Update check failed: ${esc(u.error)}`;
-  if (u.checked) return `Version ${esc(u.current)}. Up to date (checked ${new Date(u.checked).toLocaleString()}).`;
-  return `Version ${esc(u.current)}. Checks for updates a minute after start, then every 6 hours.`;
+  if (u.checked && u.latest && u.latest !== u.current) return `Version ${esc(u.current)}. The latest release is ${esc(u.latest)} (checked ${new Date(u.checked).toLocaleString()}).`;
+  if (u.checked) return `Version ${esc(u.current)}. Up to date: ${esc(u.latest || u.current)} is the latest release (checked ${new Date(u.checked).toLocaleString()}).`;
+  return `Version ${esc(u.current)}. Checks for updates a minute after start, then every hour.`;
 }
 let updating = false;
 /** Install the downloaded update: swarmroom restarts as the new build, and this page reloads once

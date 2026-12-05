@@ -78,9 +78,11 @@ type Status struct {
 	Enabled bool   `json:"enabled"`
 	Latest  string `json:"latest,omitempty"`
 	// Ready: Latest is downloaded and checked; Apply plus a restart installs it.
-	Ready   bool   `json:"ready"`
-	Error   string `json:"error,omitempty"`
-	Checked string `json:"checked,omitempty"` // RFC 3339
+	Ready bool `json:"ready"`
+	// Downloading: Latest is newer and its download is under way (Ready follows).
+	Downloading bool   `json:"downloading,omitempty"`
+	Error       string `json:"error,omitempty"`
+	Checked     string `json:"checked,omitempty"` // RFC 3339
 	// Note says why a release build does not update itself (it runs from a container image).
 	Note string `json:"note,omitempty"`
 }
@@ -143,7 +145,10 @@ func (u *Updater) Check() {
 	}
 }
 
-// Run checks a minute after start and then every six hours (or when asked) until ctx ends.
+// Every is how often Run looks for a new release (one small GitHub API call).
+const Every = time.Hour
+
+// Run checks a minute after start and then every hour (or when asked) until ctx ends.
 func (u *Updater) Run(ctx context.Context) {
 	if !u.Status().Enabled {
 		return
@@ -164,7 +169,7 @@ func (u *Updater) Run(ctx context.Context) {
 			u.st.Error = err.Error()
 			u.mu.Unlock()
 		}
-		t.Reset(6 * time.Hour)
+		t.Reset(Every)
 	}
 }
 
@@ -210,14 +215,22 @@ func (u *Updater) check(ctx context.Context) error {
 		return err
 	}
 	tmp := filepath.Join(filepath.Dir(u.Exe), ".swarmroom-update-"+rel.Tag+filepath.Ext(u.Exe))
-	if err := u.download(ctx, bin, tmp, want); err != nil {
+	// Checked is already set: until Ready, the UI must not read that as "up to date"
+	u.mu.Lock()
+	u.st.Downloading = true
+	u.mu.Unlock()
+	err = u.download(ctx, bin, tmp, want)
+	u.mu.Lock()
+	u.st.Downloading = false
+	if err == nil {
+		u.tmp = tmp
+		u.st.Ready = true
+	}
+	u.mu.Unlock()
+	if err != nil {
 		os.Remove(tmp)
 		return err
 	}
-	u.mu.Lock()
-	u.tmp = tmp
-	u.st.Ready = true
-	u.mu.Unlock()
 	log.Printf("update: %s downloaded and checked; restart to install it", rel.Tag)
 	return nil
 }
