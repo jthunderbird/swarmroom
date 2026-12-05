@@ -77,6 +77,12 @@ const KEYS: [string, string, string][] = [
   ['ctrlc', '^C', '\x03'], ['1', '1', '1'], ['2', '2', '2'], ['3', '3', '3'],
 ];
 
+// Installable as an app (Chrome's "Install swarmroom"): the browser wants a service worker. It
+// only works over https or on localhost, and is not needed in swarmroom's own window.
+if ('serviceWorker' in navigator && isSecureContext && !(window as unknown as { swarmroomWindow?: unknown }).swarmroomWindow) {
+  navigator.serviceWorker.register('sw.js').catch(() => { /* not installable here; nothing else depends on it */ });
+}
+
 // ================= state =================
 let S: State | null = null;
 const nid = () => 'n' + Math.random().toString(36).slice(2, 10);

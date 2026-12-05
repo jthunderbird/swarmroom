@@ -30,8 +30,6 @@ body{display:flex;flex-direction:column;height:100vh;height:100dvh}
 /* ---------- sidebar ---------- */
 #side{width:288px;flex:none;background:var(--side);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
 .brand{display:flex;align-items:center;gap:10px;padding:14px 14px 10px}
-.logo{width:26px;height:26px;border-radius:8px;background:conic-gradient(from 210deg,#8088ff,#a78bfa,#e3895f,#f5b942,#8088ff);display:grid;place-items:center;box-shadow:0 0 0 1px rgba(255,255,255,.08) inset}
-.logo span{width:10px;height:10px;border-radius:3px;background:var(--side)}
 .brand b{font-weight:650;letter-spacing:-.01em;font-size:14px}
 .tbd{font-size:10px;color:var(--muted);border:1px dashed var(--border2);padding:1px 6px;border-radius:99px}
 .brand .sp{flex:1}
@@ -142,7 +140,6 @@ body{display:flex;flex-direction:column;height:100vh;height:100dvh}
 #topbar{height:40px;flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:6px;padding:0 8px 0 12px;border-bottom:1px solid var(--border);background:var(--side);user-select:none}
 #topbar .brandbtn{flex:none;display:flex;align-items:center;gap:8px;padding:4px 6px}
 #topbar .brandbtn b{font-weight:650;letter-spacing:-.01em;font-size:13.5px}
-#topbar .logo{width:22px;height:22px;border-radius:6px}
 #topbar .crumb{display:flex;align-items:center;gap:8px;color:var(--muted);min-width:0;overflow:hidden;white-space:nowrap}
 #topbar .crumb .sep{color:var(--faint)}
 #topbar .crumb .nm{color:var(--text);font-weight:550;overflow:hidden;text-overflow:ellipsis}
