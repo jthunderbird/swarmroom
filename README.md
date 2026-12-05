@@ -64,13 +64,23 @@ The bottom left lists the coding tools installed on the host you are looking at.
 - **Promptpad** (your unsent prompts) and **Hivewire** (every subagent, live; a remote host's too) are built in and follow the light or dark theme.
 - **Themes:** Settings has four dark and four light themes (Swarmroom, Promptpad, which matches promptpad's own colors, Graphite, Deep Sea; Swarmroom, Promptpad, Paper, Mint). The sun/moon in the top bar switches between the dark and the light one you picked.
 - **Copy to session:** in promptpad, the button under a block's copy button sends the block to any running session (on any host) as pasted text with a newline at the end. By default it is not submitted and you press Enter; turn on "Copy to session runs the prompt" in Settings to have swarmroom press Enter for you.
+- **Terminals and files in a session:** a terminal or file browser opened in a session's workspace starts in that session's folder (the Files button in the sidebar starts at home).
 - **New sessions:** pick a host, agent, folder (type and it lists the matching folders on that host; Tab or a click goes into one), model, permission mode and first prompt. Remote Control is on by default (Settings).
 - **Small screens:** below 768 px the sidebar becomes a drawer.
 
 ## Run it
 
 - **Windows:** double-click the exe. swarmroom opens its window and sits in the tray (Open, Open in browser, Quit, Quit and end sessions). Closing the window ends swarmroom and leaves your sessions running in the agent. Errors are logged to `%AppData%\swarmroom\swarmroom.log`.
-- **Linux and macOS:** run the binary. It opens its window and ends when you close it or press Ctrl+C.
+- **Ubuntu and other Linux desktops:** the file manager will not run a downloaded program (it has no permission to run, and recent GNOME Files does not start programs at all). Install it once from a terminal; after that it is **swarmroom** in the application menu (press Super and type swarmroom; right-click it in the dock to pin it), and it updates itself:
+
+  ```sh
+  mkdir -p ~/.local/bin
+  curl -fLo ~/.local/bin/swarmroom https://github.com/jthunderbird/swarmroom/releases/latest/download/swarmroom-linux-amd64
+  chmod +x ~/.local/bin/swarmroom && ~/.local/bin/swarmroom --install-launcher
+  ```
+
+  Use `swarmroom-linux-arm64` on an ARM computer. `~/.local/bin/swarmroom` in a terminal starts it too.
+- **Linux and macOS, from a terminal:** run the binary. It opens its window and ends when you close it or press Ctrl+C.
 
 Starting swarmroom again while one is running shows the window of the one that runs.
 

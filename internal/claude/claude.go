@@ -68,15 +68,18 @@ func (s Session) Attachable() bool { return s.Kind == "background" }
 
 // Snapshot is the state of one host.
 type Snapshot struct {
-	Reachable bool              `json:"reachable"`
-	Error     string            `json:"error,omitempty"`
-	NoClaude  bool              `json:"noClaude,omitempty"`
-	LoggedIn  bool              `json:"loggedIn"`
-	Version   string            `json:"version,omitempty"`
-	Latency   int64             `json:"latencyMs"`
-	Sessions  []Session         `json:"sessions"`
-	Titles    map[string]string `json:"-"`
-	At        time.Time         `json:"at"`
+	Reachable bool   `json:"reachable"`
+	Error     string `json:"error,omitempty"`
+	// ErrorDetail is everything the failed probe printed (ssh's own messages included), for
+	// the UI to show on hover when Error alone ("exit status 1") says too little.
+	ErrorDetail string            `json:"errorDetail,omitempty"`
+	NoClaude    bool              `json:"noClaude,omitempty"`
+	LoggedIn    bool              `json:"loggedIn"`
+	Version     string            `json:"version,omitempty"`
+	Latency     int64             `json:"latencyMs"`
+	Sessions    []Session         `json:"sessions"`
+	Titles      map[string]string `json:"-"`
+	At          time.Time         `json:"at"`
 }
 
 type agentRow struct {
@@ -177,6 +180,7 @@ func Probe(ctx context.Context, h hosts.Host, titles bool, known map[string]stri
 			if snap.Error == "" && err != nil {
 				snap.Error = err.Error()
 			}
+			snap.ErrorDetail = Detail(out, err)
 			return snap
 		}
 		if bytes.Contains(out, []byte("@@NOCLAUDE@@")) {
@@ -235,6 +239,21 @@ func run(ctx context.Context, c *exec.Cmd) ([]byte, error) {
 	c.Stderr = &out
 	err := c.Run()
 	return out.Bytes(), err
+}
+
+// Detail is a failed command's output and error, cut to its last 4 KB.
+func Detail(out []byte, err error) string {
+	d := strings.TrimSpace(string(out))
+	if err != nil && !strings.Contains(d, err.Error()) {
+		if d != "" {
+			d += "\n"
+		}
+		d += "(" + err.Error() + ")"
+	}
+	if len(d) > 4096 {
+		d = "…" + d[len(d)-4096:]
+	}
+	return d
 }
 
 func firstLine(s string) string {
