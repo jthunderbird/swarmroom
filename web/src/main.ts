@@ -250,6 +250,11 @@ function wsSession(): Session | null {
   const [h, sid] = current.split('|');
   return findSession(h, sid);
 }
+/** The host of the session workspace shown, even when its session is no longer listed. */
+function wsHost(): string | undefined {
+  const h = current.includes('|') ? current.split('|')[0] : '';
+  return h && hostOf(h) ? h : undefined;
+}
 // what the dot means, with the work that keeps an otherwise idle session working
 const stateText = (s: Session) => LABEL[s.ui] + (s.background === 'shell' ? ': a command is still running' : s.background === 'subagent' ? ': a subagent is still running' : '');
 const LABEL: Record<string, string> = { working: 'Working', waiting: 'Needs you', idle: 'Idle', stale: 'Stale', failed: 'Failed', loggedout: 'Logged out', offline: 'Host offline' };
@@ -653,6 +658,8 @@ function makeBody(l: Leaf, key: string): Body {
 function emptyHTML(l: Leaf) {
   const v = l.v as Extract<View, { k: 'empty' }>;
   const from = (v.from ? findSession(v.from.host, v.from.id) : null) ?? wsSession();
+  const fh = from?.host ?? wsHost() ?? 'local';
+  const where = from ? `On ${hostOf(from.host)?.name} in ${base(from.cwd)}` : fh === 'local' ? 'On this computer' : `On ${hostOf(fh)?.name ?? fh}`;
   const list = allSessions().filter(x => x.ui !== 'offline').slice(0, 8);
   return `<div class="empty" style="overflow:auto"><div style="width:100%"><h4 style="margin-bottom:10px">Open in this pane</h4>
     ${list.length ? `<div class="launch-sess">${list.map(x => `<button data-act="fillsess" data-host="${esc(x.host)}" data-id="${esc(x.id)}" data-leaf="${l.id}"><span class="sdot ${x.ui}"></span><span class="nm">${esc(x.name)}</span>${rcPill(x)}<small>${esc(hostOf(x.host)?.name ?? '')}</small></button>`).join('')}</div>` : ''}
@@ -660,9 +667,9 @@ function emptyHTML(l: Leaf) {
       ${from ? `<button data-act="fill" data-k="hive" data-host="${esc(from.host)}" data-id="${esc(from.id)}" data-leaf="${l.id}"><span style="color:var(--hive)">${ic('hive')}</span><b>Hivewire · this session</b><small>${esc(from.name)}</small></button>`
       : `<button data-act="fill" data-k="hive" data-leaf="${l.id}"><span style="color:var(--hive)">${ic('hive')}</span><b>Hivewire</b><small>All live subagents</small></button>`}
       <button data-act="fill" data-k="pad" data-leaf="${l.id}"><span style="color:var(--pad)">${ic('pad')}</span><b>Promptpad</b><small>Your unsent prompts</small></button>
-      <button data-act="fill" data-k="files" data-host="${esc(from?.host ?? 'local')}" data-leaf="${l.id}">${ic('folder')}<b>Files</b><small>${from ? `On ${esc(hostOf(from.host)?.name)} in ${esc(base(from.cwd))}` : esc(hostOf('local')?.name ?? 'This computer')}</small></button>
-      <button data-act="fill" data-k="browser" data-host="${esc(from?.host ?? 'local')}" data-leaf="${l.id}">${ic('globe')}<b>Browser</b><small>On ${esc(hostOf(from?.host ?? 'local')?.name ?? 'this computer')}</small></button>
-      <button data-act="fill" data-k="term" data-leaf="${l.id}">${ic('term')}<b>Terminal</b><small>${from ? `On ${esc(hostOf(from.host)?.name)} in ${esc(base(from.cwd))}` : 'On this computer'}</small></button>
+      <button data-act="fill" data-k="files" data-host="${esc(fh)}" data-leaf="${l.id}">${ic('folder')}<b>Files</b><small>${esc(where)}</small></button>
+      <button data-act="fill" data-k="browser" data-host="${esc(fh)}" data-leaf="${l.id}">${ic('globe')}<b>Browser</b><small>On ${esc(hostOf(fh)?.name ?? 'this computer')}</small></button>
+      <button data-act="fill" data-k="term" data-leaf="${l.id}">${ic('term')}<b>Terminal</b><small>${esc(where)}</small></button>
       <button data-act="newsession">${ic('plus')}<b>New session</b><small>Any host</small></button>
     </div></div></div>`;
 }
@@ -997,7 +1004,7 @@ document.addEventListener('auxclick', (e) => {
 function splitMenu(btn: Element, lid: string) {
   const l = findLeaf(lid)!;
   const sess = (l.v.k === 'session' ? findSession(l.v.host, l.v.id) : null) ?? wsSession();
-  const host = sess?.host ?? (l.v.k === 'term' ? termOf(l.v.id)?.host : undefined) ?? 'local';
+  const host = sess?.host ?? (l.v.k === 'term' ? termOf(l.v.id)?.host : undefined) ?? wsHost() ?? 'local';
   const html = `<div class="mseg"><button class="${splitDir === 'row' ? 'on' : ''}" data-pact="dir" data-d="row">${ic('right', 'sm')} Right</button><button class="${splitDir === 'col' ? 'on' : ''}" data-pact="dir" data-d="col">${ic('down', 'sm')} Down</button><button class="${splitDir === 'tab' ? 'on' : ''}" data-pact="dir" data-d="tab" title="Open it as another tab of this pane">${ic('tab', 'sm')} Tab</button></div>
     <div class="msep"></div>
     ${sess ? `<button class="mi" data-pact="hive-this"><span style="color:var(--hive)">${ic('hive')}</span>Hivewire · this session</button>` : ''}
@@ -1368,9 +1375,13 @@ async function installUpdate() {
 }
 function palette() {
   interface It { icon: string; t: string; sub: string; run: () => void }
+  const ps = focusedSession(); // the session of the focused pane or of this workspace: a terminal there first
+  const ph = !ps ? wsHost() : undefined;
   const items: It[] = [
     ...allSessions().map(s => ({ icon: `<span class="sdot ${s.ui}"></span>`, t: s.name, sub: `${hostOf(s.host)?.name} · ${stateText(s)}`, run: () => showIn({ k: 'session', host: s.host, id: s.id }) })),
     { icon: ic('plus'), t: 'New session…', sub: '', run: () => newSession() },
+    ...(ps ? [{ icon: ic('term'), t: 'New terminal', sub: `${hostOf(ps.host)?.name ?? ps.host} in ${base(ps.cwd)}`, run: async () => { const t = await openShell(ps.host, ps.cwd); if (t) splitLeaf(focus, 'col', { k: 'term', id: t.id }); } }] : []),
+    ...(ph && ph !== 'local' ? [{ icon: ic('term'), t: 'New terminal', sub: hostOf(ph)?.name ?? ph, run: async () => { const t = await openShell(ph); if (t) splitLeaf(focus, 'col', { k: 'term', id: t.id }); } }] : []),
     { icon: ic('term'), t: 'New terminal', sub: 'this computer', run: async () => { const t = await openShell('local'); if (t) splitLeaf(focus, 'col', { k: 'term', id: t.id }); } },
     { icon: ic('right'), t: 'Split right', sub: 'Ctrl \\', run: () => splitLeaf(focus, 'row', { k: 'empty' }) },
     { icon: ic('down'), t: 'Split down', sub: 'Ctrl ⇧ \\', run: () => splitLeaf(focus, 'col', { k: 'empty' }) },
@@ -1454,7 +1465,7 @@ document.addEventListener('click', async e => {
       ls.set('swarmroom.closedHosts', JSON.stringify([...closedHosts])); renderSide(); break;
     }
     case 'newsession': e.stopPropagation(); newSession('', host); break;
-    case 'newterm': { const f = focusedSession(); const tt = await openShell(f?.host ?? 'local', f?.cwd); if (tt) splitLeaf(focus, 'col', { k: 'term', id: tt.id }); break; }
+    case 'newterm': { const f = focusedSession(); const tt = await openShell(f?.host ?? wsHost() ?? 'local', f?.cwd); if (tt) splitLeaf(focus, 'col', { k: 'term', id: tt.id }); break; }
     case 'cwdterm': { const s = findSession(host, id); const tt = await openShell(host, s?.cwd); if (tt) splitLeaf(focus, 'col', { k: 'term', id: tt.id }); break; }
     case 'loginterm': { const tt = await openShell(host); if (tt) { splitLeaf(focus, 'col', { k: 'term', id: tt.id }); toast('Run: claude auth login'); } break; }
     case 'hivefor': splitLeaf(focus, 'row', { k: 'hive', host, id }); break;
@@ -1491,7 +1502,7 @@ document.addEventListener('click', async e => {
       // in a session's workspace a terminal or file browser starts in that session's folder
       const s = (from ? findSession(from.host, from.id) : null) ?? wsSession();
       if (k === 'term') {
-        const tt = await openShell(s?.host ?? 'local', s?.cwd);
+        const tt = await openShell(s?.host ?? wsHost() ?? 'local', s?.cwd);
         if (!tt) return;
         l.v = { k: 'term', id: tt.id };
       } else if (k === 'pad') l.v = { k: 'pad' };
