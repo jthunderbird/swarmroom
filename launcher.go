@@ -29,7 +29,9 @@ func installLauncher() (string, error) {
 	case "darwin":
 		return writeMacApp(home, self)
 	case "windows":
-		return "Start menu and desktop shortcuts", windowsShortcuts(self)
+		err := windowsShortcuts(self)
+		refreshIcons()
+		return "Start menu and desktop shortcuts", err
 	}
 	return "", fmt.Errorf("no launcher for %s", runtime.GOOS)
 }
