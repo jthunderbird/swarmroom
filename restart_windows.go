@@ -29,6 +29,7 @@ func afterPrevious() {
 		return
 	}
 	_ = os.Unsetenv(afterEnv)
+	go refreshIcons() // a new version may carry a new icon
 	pid, err := strconv.Atoi(v)
 	if err != nil {
 		return

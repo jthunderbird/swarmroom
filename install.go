@@ -121,6 +121,7 @@ func install(self, ver, home string) (string, error) {
 		_, err = writeMacApp(home, dst)
 	case "windows":
 		err = windowsShortcuts(dst)
+		refreshIcons()
 	}
 	if err != nil {
 		log.Printf("install: menu entry: %v", err)
