@@ -49,6 +49,34 @@ const ls = {
   set(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
 };
 
+// ================= phone view =================
+// On a phone (a window 767 px wide or less, or forced in Settings) swarmroom shows the session
+// list as its home page and one pane at a time, and a session is typed into through the
+// composer, a native text box above the keyboard (see docs/plan-phone-view.md in the context
+// repository). Layouts are not changed: a phone only draws them differently.
+type ViewMode = 'auto' | 'phone' | 'desktop';
+let viewMode = (ls.get('swarmroom.view') as ViewMode) || 'auto';
+const narrow = matchMedia('(max-width: 767px)');
+const isPhone = () => viewMode === 'phone' || (viewMode === 'auto' && narrow.matches);
+function applyPhone() { document.body.classList.toggle('phone', isPhone()); }
+narrow.addEventListener('change', () => { applyPhone(); renderAll(); });
+// the area the on-screen keyboard leaves free: the app and the composer fit in it
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  const fit = () => {
+    document.documentElement.style.setProperty('--vvh', vv.height + 'px');
+    document.documentElement.style.setProperty('--vvtop', vv.offsetTop + 'px');
+  };
+  vv.addEventListener('resize', fit);
+  vv.addEventListener('scroll', fit);
+  fit();
+}
+// the phone key row, in order: [key, label, what it types]
+const KEYS: [string, string, string][] = [
+  ['esc', 'Esc', '\x1b'], ['tab', 'Tab', '\t'], ['up', '↑', '\x1b[A'], ['down', '↓', '\x1b[B'], ['enter', '⏎', '\r'],
+  ['ctrlc', '^C', '\x03'], ['1', '1', '1'], ['2', '2', '2'], ['3', '3', '3'],
+];
+
 // ================= state =================
 let S: State | null = null;
 const nid = () => 'n' + Math.random().toString(36).slice(2, 10);
@@ -159,6 +187,15 @@ function splitLeaf(id: string, dir: 'row' | 'col' | 'tab', v: View) {
       return;
     }
     dir = 'row';
+  }
+  // a phone shows one pane at a time: an empty pane is filled instead of split
+  const o = findLeaf(id);
+  if (isPhone() && o && o.v.k === 'empty' && o.tabs.length < 2 && v.k !== 'empty') {
+    o.tabs[o.cur].v = v;
+    focus = o.id; full = null;
+    renderAll();
+    focusBody(o.id);
+    return;
   }
   const nl = leaf(v);
   layout = mapTree(layout, n => (n.t === 'leaf' && n.id === id ? mkSplit(dir as 'row' | 'col', n, nl) : undefined));
@@ -564,10 +601,11 @@ function makeBody(l: Leaf, key: string): Body {
     if (mode === 'held' && ht) {
       const ld = loader(el, `Opening ${esc(s?.name ?? 'the session')}…`);
       b.tv = new TermView(ht);
+      b.tv.keyboard = !isPhone();
       b.tv.onFirstData = () => ld.done();
       b.tv.onExit = () => { ld.done(); el.insertAdjacentHTML('beforeend', card('Session ended', `${esc(agentName(s))} exited in this terminal. The conversation is on disk.`, '')); };
       el.prepend(b.tv.el);
-      if (focus === l.id) b.tv.focus();
+      if (focus === l.id && !isPhone()) b.tv.focus();
     } else if (mode === 'attach' && s) {
       const ld = loader(el, `Attaching to ${s.name}…`);
       const reattach = () => { bodies.get(tid)?.dispose(); bodies.delete(tid); refreshPanes(); };
@@ -575,6 +613,7 @@ function makeBody(l: Leaf, key: string): Body {
       api.newTerm({ host: v.host, kind: 'attach', session: s.id, cols: 120, rows: 32 }).then(t => {
         if (bodies.get(tid) !== b) return;
         b.tv = new TermView(t.id);
+        b.tv.keyboard = !isPhone();
         ld.set('Loading Claude Code…');
         b.tv.onFirstData = () => ld.done();
         b.tv.onExit = () => {
@@ -582,7 +621,7 @@ function makeBody(l: Leaf, key: string): Body {
           el.insertAdjacentHTML('beforeend', card('Detached', 'The attach ended. The session itself keeps running.', `<button class="btn primary" data-act="reattach" data-leaf="${l.id}">${ic('refresh', 'sm')} Attach again</button>`));
         };
         el.prepend(b.tv.el);
-        if (focus === l.id) b.tv.focus();
+        if (focus === l.id && !isPhone()) b.tv.focus();
       }).catch(e => { ld.done(); el.innerHTML = card('Could not attach', errMsg(e), `<button class="btn primary" data-act="reattach" data-leaf="${l.id}">Try again</button>`, 'loggedout'); });
     } else if (mode === 'starting' || mode === 'loading') {
       loader(el, mode === 'starting' ? 'Starting the session…' : 'Looking for the session…');
@@ -739,6 +778,17 @@ function tabLabel(v: View) {
   return `${ic('layout')}<b>New tab</b>`;
 }
 function headHTML(l: Leaf) {
+  if (isPhone()) {
+    const ls2 = leaves();
+    const sw = ls2.length > 1 ? `<div class="ttl pswitch">${ls2.map(x => x.id === l.id
+      ? `<span class="ptab on">${viewTitle(x.v, x)}</span>`
+      : `<button class="ptab" data-act="phonepane" data-leaf="${x.id}">${tabLabel(x.v)}</button>`).join('')}</div>` : `<div class="ttl">${viewTitle(l.v, l)}</div>`;
+    return `${sw}
+    <div class="acts">
+      <button class="splitbtn" data-act="splitmenu" data-leaf="${l.id}" title="Open another pane: a terminal, files, Promptpad or another session">${ic('plus', 'sm')}${ic('chev', 'xs')}</button>
+      <button class="iconbtn" data-act="${l.tabs.length > 1 ? 'closetab' : 'close'}" data-leaf="${l.id}" data-i="${l.cur}" title="Close">${ic('x', 'sm')}</button>
+    </div>`;
+  }
   const title = l.tabs.length < 2 ? `<div class="ttl">${viewTitle(l.v, l)}</div>` : `<div class="ttl ptabs">${l.tabs.map((t, i) => i === l.cur
     ? `<span class="ptab on" title="${esc(tabTitleText(t.v))}">${viewTitle(t.v, l)}<button class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</button></span>`
     : `<button class="ptab" data-act="tab" data-leaf="${l.id}" data-i="${i}" title="${esc(tabTitleText(t.v))}">${tabLabel(t.v)}<span class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</span></button>`).join('')}</div>
@@ -760,6 +810,60 @@ function tabTitleText(v: View) {
   d.innerHTML = tabLabel(v);
   return d.textContent ?? '';
 }
+/** On a phone, under a session or terminal: the key row and the composer bar. */
+function barHTML(l: Leaf) {
+  if (!isPhone() || (l.v.k !== 'session' && l.v.k !== 'term')) return '';
+  const who = l.v.k === 'session' ? findSession(l.v.host, l.v.id)?.name ?? 'session' : 'terminal';
+  const draft = ls.get(draftKey(l.v)) ?? '';
+  return `<div class="keyrow">${KEYS.map(([k, t]) => `<button data-act="key" data-k="${k}" data-leaf="${l.id}">${t}</button>`).join('')}</div>
+    <div class="cbar"><button class="cmsg${draft ? ' draft' : ''}" data-act="compose" data-leaf="${l.id}">${esc(draft ? draft.split('\n')[0] : l.v.k === 'session' ? `Message ${who}…` : 'Type a command…')}</button>
+    <button class="iconbtn" data-act="rawkb" data-leaf="${l.id}" title="Type straight into the terminal">${ic('keyboard', 'sm')}</button></div>`;
+}
+const draftKey = (v: View) => 'swarmroom.draft.' + (v.k === 'session' ? v.host + '|' + v.id : v.k === 'term' ? v.id : '');
+function syncBar(sec: HTMLElement, l: Leaf) {
+  const html = barHTML(l);
+  let bar = $<HTMLElement>(':scope > .pbar', sec);
+  if (!html) { bar?.remove(); return; }
+  if (!bar) { bar = document.createElement('div'); bar.className = 'pbar'; }
+  if (bar.dataset.h !== html) { bar.innerHTML = html; bar.dataset.h = html; }
+  sec.append(bar); // last, under the body
+  const tv = bodies.get(l.tid)?.tv;
+  // a session's terminal keeps the keyboard away (a tap opens the composer); a shell's does not
+  if (tv && !rawKb.has(tv)) tv.keyboard = l.v.k === 'term';
+}
+const rawKb = new WeakSet<TermView>();
+const tvOf = (lid: string) => { const l = findLeaf(lid); return l ? bodies.get(l.tid)?.tv : undefined; };
+function compose(lid: string) {
+  const l = findLeaf(lid);
+  if (!l || (l.v.k !== 'session' && l.v.k !== 'term')) return;
+  const v = l.v;
+  const tv = tvOf(lid);
+  if (!tv) return toast(v.k === 'session' ? 'This session is not open in swarmroom yet' : 'This terminal is not connected', 'err');
+  const name = v.k === 'session' ? findSession(v.host, v.id)?.name ?? 'session' : 'terminal';
+  const dk = draftKey(v);
+  const d = document.createElement('div');
+  d.className = 'composer';
+  d.innerHTML = `<div class="chead"><b>${esc(v.k === 'session' ? 'Message ' + name : 'Command')}</b><span class="sp"></span>
+    <button class="btn ghost" data-c="cancel">Cancel</button><button class="btn primary" data-c="send">${ic('send', 'sm')} Send</button></div>
+    <textarea placeholder="${v.k === 'session' ? 'Return makes a new line. Send runs the prompt.' : 'Send runs the command.'}"></textarea>`;
+  document.body.append(d);
+  const ta = $<HTMLTextAreaElement>('textarea', d)!;
+  ta.value = ls.get(dk) ?? '';
+  ta.focus();
+  ta.addEventListener('input', () => ls.set(dk, ta.value));
+  const close = () => { d.remove(); refreshPanes(); };
+  d.addEventListener('click', e => {
+    const c = (e.target as HTMLElement).closest<HTMLElement>('[data-c]')?.dataset.c;
+    if (c === 'cancel') close();
+    if (c === 'send') {
+      const text = ta.value.replace(/\s+$/, '');
+      if (!text) return close();
+      tv.submit(text);
+      try { localStorage.removeItem(dk); } catch { /* private mode */ }
+      close();
+    }
+  });
+}
 function paneEl(l: Leaf): HTMLElement {
   const sec = document.createElement('section');
   sec.className = 'pane' + (l.id === focus ? ' focus' : '');
@@ -776,6 +880,7 @@ function paneEl(l: Leaf): HTMLElement {
     b.el.hidden = b !== shown;
     sec.append(b.el);
   }
+  syncBar(sec, l);
   return sec;
 }
 function nodeEl(n: Node): HTMLElement {
@@ -842,12 +947,16 @@ function wsBox(key: string): HTMLElement {
 }
 function renderStage() {
   const box = wsBox(current);
-  const m = maxed ? findLeaf(maxed) : null;
+  const phone = isPhone();
+  applyPhone();
+  // home on a phone is the session list, unless panes were opened there (a terminal from a host's menu)
+  document.body.classList.toggle('athome', phone && current === 'home' && !full && leaves().every(l => l.v.k === 'empty'));
+  const m = phone ? findLeaf(focus) ?? leaves()[0] : maxed ? findLeaf(maxed) : null;
   // Take a pane out of the page and put it back and an embedded page (promptpad) reloads and
   // loses its place. So the layout is only rebuilt when its structure changed (not for a focus,
   // a resize, coming back to this workspace, or a tab opened, closed or switched in a pane);
   // otherwise the panes are just refreshed, which shows each pane's current tab in place.
-  const sig = JSON.stringify([maxed, layout, 'r'], (k, v) => k === 'ratio' || k === 'path' || k === 'tabs' || k === 'cur' ? undefined : v);
+  const sig = JSON.stringify([phone ? 'phone:' + m?.id : maxed, layout, 'r'], (k, v) => k === 'ratio' || k === 'path' || k === 'tabs' || k === 'cur' ? undefined : v);
   if (box.dataset.sig === sig && box.firstChild) {
     refreshPanes();
     for (const p of $$('.pane', box)) p.classList.toggle('focus', p.dataset.leaf === focus);
@@ -877,6 +986,7 @@ function refreshPanes() {
     for (const old of $$(':scope > .pbody', sec)) if (old !== nb.el && old.dataset.tab === l.tid) old.replaceWith();
     if (nb.el.parentElement !== sec) sec.append(nb.el);
     for (const x of $$(':scope > .pbody', sec)) x.hidden = x !== nb.el;
+    syncBar(sec, l);
   }
 }
 function setFocus(id: string) {
@@ -1296,11 +1406,21 @@ function settings() {
     <div class="toggle themes"><div class="t"><b>${ic(theme === 'dark' ? 'moon' : 'sun', 'sm')} Theme</b><small>The top bar's sun/moon switches between the dark and the light theme picked here.</small>
       ${(['dark', 'light'] as Kind[]).map(k => `<div class="throw"><span>${k === 'dark' ? 'Dark' : 'Light'}</span>${THEMES.filter(t => t.kind === k).map(t => `<button class="thpick ${pickedTheme(k).id === t.id ? 'picked' : ''} ${theme === k && pickedTheme(k).id === t.id ? 'on' : ''}" data-th="${t.id}" title="${esc(t.name)}"><i style="${themeSwatch(t)}"></i>${esc(t.name)}</button>`).join('')}</div>`).join('')}</div></div>
     <div class="toggle"><div class="t"><b>${ic('download', 'sm')} Updates</b><small id="stUpdLine">${updateLine()}</small></div>${S?.update?.enabled ? (S.update.ready ? `<button class="btn primary" id="stUpd">Restart to update</button>` : `<button class="btn ghost" id="stUpdCheck">Check now</button>`) : ''}</div>
+    <div class="toggle"><div class="t"><b>${ic('laptop', 'sm')} Layout on this device</b><small>Automatic: the phone layout (one pane at a time, a text box for prompts) on a window 767 px wide or less.</small></div>
+      <div class="seg" id="stView">${(['auto', 'phone', 'desktop'] as ViewMode[]).map(m => `<button data-vm="${m}" class="${viewMode === m ? 'on' : ''}">${m === 'auto' ? 'Automatic' : m === 'phone' ? 'Phone' : 'Desktop'}</button>`).join('')}</div></div>
     <div class="toggle"><div class="t"><b>${ic('rc', 'sm')} Remote Control for new sessions</b><small>Default on. Each new session can still opt out.</small></div><button class="sw ${rc ? 'on' : ''}" id="stRc"></button></div>
     <div class="toggle"><div class="t"><b>${ic('hive', 'sm')} Hivewire</b><small>${S?.hivewire.running ? 'Built in and running.' : esc(S?.hivewire.error || 'Not running.')}</small></div></div>
     <div class="toggle"><div class="t"><b>${ic('pad', 'sm')} Promptpad</b><small>${S?.pad.version ? 'Built in, version ' + esc(S.pad.version) + '. Follows the swarmroom theme.' : esc(S?.pad.error || 'Downloading…')}</small></div></div>
     <div class="toggle"><div class="t"><b>${ic('send', 'sm')} Copy to session runs the prompt</b><small>Default off: the prompt waits in the session until you press Enter. On: it is sent at once.</small></div><button class="sw ${S?.settings.padSendSubmits ? 'on' : ''}" id="stSend"></button></div>
   </div><footer><button class="btn primary" data-close>Done</button></footer></div>`);
+  $('#stView')!.onclick = e => {
+    const m = (e.target as HTMLElement).closest<HTMLElement>('[data-vm]')?.dataset.vm as ViewMode | undefined;
+    if (!m) return;
+    viewMode = m;
+    ls.set('swarmroom.view', m);
+    for (const b of $$('#stView [data-vm]')) b.classList.toggle('on', b.dataset.vm === m);
+    renderAll();
+  };
   $('#stRc')!.onclick = async () => {
     const on = !$('#stRc')!.classList.contains('on');
     $('#stRc')!.classList.toggle('on', on);
@@ -1447,6 +1567,16 @@ document.addEventListener('change', e => {
   const l = findLeaf(t.dataset.hivehost!);
   if (l) { l.v = host ? { k: 'hive', host } : { k: 'hive' }; save(); renderAll(); }
 });
+// On a phone a tap on a session's terminal opens the composer (that terminal keeps the
+// on-screen keyboard away; the keyboard button in the bar types into it directly).
+document.addEventListener('click', e => {
+  if (!isPhone()) return;
+  const x = (e.target as HTMLElement).closest('.pane .xt');
+  const lid = x?.closest<HTMLElement>('.pane')?.dataset.leaf;
+  if (!lid) return;
+  const tv = tvOf(lid);
+  if (findLeaf(lid)?.v.k === 'session' && tv && !rawKb.has(tv) && !tv.term.hasSelection()) compose(lid);
+}, true);
 document.addEventListener('click', async e => {
   const target = e.target as HTMLElement;
   if (!target.closest('#pop') && !target.closest('[data-act="splitmenu"],[data-act="smenu"],[data-act="hmenu"]')) closePop();
@@ -1465,6 +1595,19 @@ document.addEventListener('click', async e => {
     case 'rcon': e.stopPropagation(); void turnOnRC(host, id); break;
     case 'hmenu': e.stopPropagation(); hostMenu(t, id); break;
     case 'home': switchTo('home'); break;
+    case 'phonepane': focus = t.dataset.leaf!; renderAll(); break;
+    case 'key': tvOf(t.dataset.leaf!)?.keys(KEYS.find(x => x[0] === t.dataset.k)![2]); break;
+    case 'compose': compose(t.dataset.leaf!); break;
+    case 'rawkb': {
+      const tv = tvOf(t.dataset.leaf!);
+      if (!tv) break;
+      rawKb.add(tv);
+      tv.keyboard = true;
+      tv.focus();
+      // back to the composer once the keyboard is put away
+      tv.term.textarea?.addEventListener('blur', () => { rawKb.delete(tv); refreshPanes(); }, { once: true });
+      break;
+    }
     case 'win': void winOp(t.dataset.op!); break;
     case 'togglehost': {
       if (target.closest('[data-act="newsession"],[data-act="hmenu"],[data-act="hostlogin"]')) return;

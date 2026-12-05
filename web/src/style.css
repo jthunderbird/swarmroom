@@ -435,19 +435,18 @@ select.hivehost{margin-left:8px;background:var(--panel);border:1px solid var(--b
 }
 #scrim{display:none}
 @media (max-width:767px){
-  #side{position:fixed;inset:0 auto 0 0;z-index:45;width:min(86vw,320px);transform:translateX(-100%);transition:transform .2s;box-shadow:var(--shadow)}
-  body.drawer #side{transform:none}
-  body.drawer #scrim{display:block;position:fixed;inset:0;z-index:44;background:rgba(5,7,12,.5)}
-  #menuBtn{display:grid}
   #topbar .seg,.hide-narrow,#topbar .topsearch kbd{display:none!important}
-  #stage{padding:4px}
-  .split.row>.gutter{width:6px}.split.col>.gutter{height:6px}
-  .phead{padding-left:8px}
-  .phead .acts{opacity:1}
-  .phead [data-act="max"]{display:none}
   .hostpick{grid-template-columns:1fr 1fr}
   .two{grid-template-columns:1fr}
 }
+/* phone view (narrow window, or forced in Settings): the sidebar is a drawer, one pane at a time */
+body.phone #side{position:fixed;inset:0 auto 0 0;z-index:45;width:min(86vw,320px);transform:translateX(-100%);transition:transform .2s;box-shadow:var(--shadow)}
+body.phone.drawer #side{transform:none}
+body.phone.drawer #scrim{display:block;position:fixed;inset:0;z-index:44;background:rgba(5,7,12,.5)}
+body.phone #menuBtn{display:grid}
+body.phone #stage{padding:4px}
+body.phone .phead{padding-left:8px}
+body.phone .phead .acts{opacity:1}
 
 /* coding tools: marks and plan usage */
 .toolmark{display:inline-flex;align-items:center;flex:none;color:var(--muted)}
