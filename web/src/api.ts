@@ -32,7 +32,7 @@ export interface State {
 }
 
 /** swarmroom's own updates (release builds only). */
-export interface UpdateStatus { current: string; enabled: boolean; latest?: string; ready: boolean; error?: string; checked?: string; note?: string }
+export interface UpdateStatus { current: string; enabled: boolean; latest?: string; ready: boolean; downloading?: boolean; error?: string; checked?: string; note?: string }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const r = await fetch(path, {

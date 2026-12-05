@@ -17,6 +17,7 @@ func ICO(src []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	img = Fit(img)
 	sizes := []int{16, 24, 32, 48, 64}
 	var frames [][]byte
 	for _, n := range sizes {
@@ -35,6 +36,43 @@ func ICO(src []byte) ([]byte, error) {
 		out.Write(f)
 	}
 	return out.Bytes(), nil
+}
+
+// Fit crops the empty and faint border off an icon picture, to a square around what is clearly
+// drawn (alpha above a quarter), so Windows draws the picture as large as its icon box allows
+// next to other programs' icons. The glow cut off at the square's edge is faded out over its
+// outer 3%, so it ends softly instead of in a straight line.
+func Fit(img image.Image) image.Image {
+	b := img.Bounds()
+	x0, y0, x1, y1 := b.Max.X, b.Max.Y, b.Min.X, b.Min.Y
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if _, _, _, a := img.At(x, y).RGBA(); a > 0x4000 {
+				x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x+1), max(y1, y+1)
+			}
+		}
+	}
+	if x1 <= x0 || y1 <= y0 {
+		return img
+	}
+	side := max(x1-x0, y1-y0)
+	ox, oy := x0-(side-(x1-x0))/2, y0-(side-(y1-y0))/2
+	dst := image.NewNRGBA(image.Rect(0, 0, side, side))
+	fade := max(1, side*3/100)
+	for y := 0; y < side; y++ {
+		for x := 0; x < side; x++ {
+			sx, sy := ox+x, oy+y
+			if !(image.Point{sx, sy}.In(b)) {
+				continue
+			}
+			c := color.NRGBAModel.Convert(img.At(sx, sy)).(color.NRGBA)
+			if d := min(x, y, side-1-x, side-1-y); d < fade {
+				c.A = uint8(int(c.A) * (d + 1) / (fade + 1))
+			}
+			dst.SetNRGBA(x, y, c)
+		}
+	}
+	return dst
 }
 
 // scale shrinks img to n by n by averaging the source pixels under each target pixel

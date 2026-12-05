@@ -24,8 +24,10 @@ func iconFrames(src []byte) ([]icon, error) {
 	if err != nil {
 		return nil, err
 	}
+	img = Fit(img)
 	var out []icon
-	for _, n := range []int{16, 24, 32, 48, 64} {
+	// the sizes Windows asks for at 100% to 200% scaling (taskbar 24 to 48, Explorer up to 256)
+	for _, n := range []int{16, 20, 24, 32, 40, 48, 64, 96, 128} {
 		out = append(out, icon{n, dib(scale(img, n), n)})
 	}
 	var p bytes.Buffer

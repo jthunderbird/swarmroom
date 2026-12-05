@@ -70,8 +70,28 @@ func TestObject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f.Machine != m || len(f.Sections) != 1 || f.Sections[0].Name != ".rsrc" || f.Sections[0].NumberOfRelocations != 7 || len(f.Symbols) != 1 {
+		if f.Machine != m || len(f.Sections) != 1 || f.Sections[0].Name != ".rsrc" || f.Sections[0].NumberOfRelocations != 11 || len(f.Symbols) != 1 {
 			t.Fatalf("machine %x: %+v", f.Machine, f.Sections[0])
 		}
+	}
+}
+
+// The picture fills its icon: Fit drops the transparent border around what is drawn.
+func TestFitFillsSquare(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 100, 100))
+	for y := 30; y < 70; y++ {
+		for x := 40; x < 60; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 9, A: 255})
+		}
+	}
+	f := Fit(img)
+	if f.Bounds().Dx() != 40 || f.Bounds().Dy() != 40 {
+		t.Fatalf("size %v", f.Bounds())
+	}
+	if _, _, _, a := f.At(20, 20).RGBA(); a == 0 {
+		t.Fatal("center empty")
+	}
+	if _, _, _, a := f.At(5, 20).RGBA(); a != 0 {
+		t.Fatal("side columns should stay empty (the picture keeps its ratio)")
 	}
 }
