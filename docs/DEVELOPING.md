@@ -41,6 +41,7 @@ Every push to `main` builds Linux, Windows and macOS binaries and publishes a re
 - **Where each tool keeps its data** (read by `internal/usage`, in the host's own agent): Claude Code `~/.claude` (`CLAUDE_CONFIG_DIR`; login in `.credentials.json`, or the macOS keychain), Codex `~/.codex` (`CODEX_HOME`), OpenCode `~/.local/share/opencode` (`XDG_DATA_HOME`, on every OS), omp `~/.omp/agent` (`PI_CODING_AGENT_DIR`).
 - **Plan usage:** Codex's `rate_limits` come from its session logs. Claude's are asked from the account usage endpoint with the host's own login (nothing on disk has them); the token never leaves the host.
 - **Context use (CTX):** Claude's from the last reply's token counts in the session transcript (window 200,000, or 1,000,000 for a `1m` model or a session past 200,000); Codex's from `token_count` in its session log, which carries the model's window.
+- **Web icons:** `web/public/swarmroom.png`, the installed-app icons and the manifest icons are written by `python3 scripts/genicons.py` from `assets/swarmroom-icon.png`, the only logo; run it again when the icon changes.
 - **Windows icon:** `rsrc_windows_*.syso` are written by `go run ./scripts/genwinres` from `assets/swarmroom-icon.png`; run it again when the icon changes.
 
 ## Build from source
