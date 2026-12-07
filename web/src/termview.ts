@@ -56,6 +56,11 @@ function osc52Text(data: string): string | null {
 
 /** Keys the app handles itself even while a terminal has focus. */
 export let appKeys: (e: KeyboardEvent) => boolean = () => false;
+/** Phone view: a finger dragged over a terminal scrolls it (see TermView.touchScroll). */
+let touchOn = false;
+export function setTouchScroll(on: boolean) { touchOn = on; }
+/** When the last finger drag over a terminal ended: the tap that a drag also fires is not a tap. */
+export let lastDrag = 0;
 export function setAppKeys(f: (e: KeyboardEvent) => boolean) { appKeys = f; }
 
 export class TermView {
@@ -135,6 +140,7 @@ export class TermView {
       e.preventDefault();
       copyText(this.term.getSelection());
     });
+    this.touchScroll();
     this.term.onData(d => this.send(new TextEncoder().encode(d)));
     this.term.onBinary(d => this.send(Uint8Array.from(d, c => c.charCodeAt(0))));
     // xterm must be opened on an element that is in the page and has a size; opened while
@@ -171,6 +177,62 @@ export class TermView {
     this.resize();
     if (!this.ws) this.connect();
     if (this.wantFocus) this.term.focus();
+  }
+
+  /** On a phone, dragging a finger up or down scrolls the terminal, with a little momentum. Each
+   *  line of movement becomes one mouse-wheel line on the terminal, so it does what the wheel
+   *  does there: scroll the scrollback, or, for a program that takes the mouse or draws a full
+   *  screen (Claude Code, Codex, OpenCode), scroll inside that program. */
+  private touchScroll() {
+    let y0 = 0, x0 = 0, acc = 0, lastY = 0, lastT = 0, v = 0, drag = false, raf = 0;
+    const lineH = () => Math.max(8, this.el.clientHeight / Math.max(1, this.term.rows));
+    const wheel = (lines: number, x: number, y: number) => {
+      const target = this.el.querySelector('.xterm-screen');
+      if (!target || !lines) return;
+      for (let i = 0; i < Math.abs(lines); i++) {
+        target.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.sign(lines), deltaMode: WheelEvent.DOM_DELTA_LINE, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+      }
+    };
+    const move = (dy: number, x: number, y: number) => {
+      acc += dy;
+      const h = lineH();
+      const n = Math.trunc(acc / h);
+      if (n) { acc -= n * h; wheel(-n, x, y); } // finger down shows earlier lines, like a page
+    };
+    this.el.addEventListener('touchstart', e => {
+      if (!touchOn || e.touches.length !== 1) return;
+      cancelAnimationFrame(raf);
+      const t = e.touches[0];
+      y0 = lastY = t.clientY; x0 = t.clientX; lastT = e.timeStamp; acc = 0; v = 0; drag = false;
+    }, { capture: true, passive: true });
+    this.el.addEventListener('touchmove', e => {
+      if (!touchOn || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      if (!drag && Math.abs(t.clientY - y0) < 8 && Math.abs(t.clientX - x0) < 8) return;
+      drag = true;
+      e.preventDefault();
+      e.stopPropagation(); // xterm's own touch handling would scroll a second time
+      const dy = t.clientY - lastY;
+      const dt = Math.max(1, e.timeStamp - lastT);
+      v = 0.8 * (dy / dt) + 0.2 * v;
+      lastY = t.clientY; lastT = e.timeStamp;
+      move(dy, t.clientX, t.clientY);
+    }, { capture: true, passive: false });
+    this.el.addEventListener('touchend', e => {
+      if (!touchOn || !drag) return;
+      lastDrag = Date.now();
+      e.stopPropagation();
+      // momentum: keep going at the release speed, slowing down
+      let prev = performance.now();
+      const step = (now: number) => {
+        const dt = now - prev; prev = now;
+        v *= Math.pow(0.94, dt / 16);
+        if (Math.abs(v) < 0.05) return;
+        move(v * dt, x0, lastY);
+        raf = requestAnimationFrame(step);
+      };
+      raf = requestAnimationFrame(step);
+    }, { capture: true });
   }
 
   /** On a phone: false keeps the on-screen keyboard away when the terminal is tapped (a session

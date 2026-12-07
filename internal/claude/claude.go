@@ -321,6 +321,7 @@ func Merge(host string, active, agents []byte, files []byte, loggedIn bool) []Se
 			rows = append(rows, r)
 		}
 	}
+	rows = oneRowPerSession(rows, running)
 	bridge := map[string]bool{}
 	fileStatus := map[string]string{}
 	fileWaiting := map[string]string{}
@@ -381,6 +382,30 @@ func Merge(host string, active, agents []byte, files []byte, loggedIn bool) []Se
 		out = append(out, s)
 	}
 	SortSessions(out)
+	return out
+}
+
+// oneRowPerSession keeps one row for each conversation. A finished background session resumed
+// in a terminal (or from the Claude app) is listed twice by --all: the done background job and
+// the running process, with the same session id. Both got the same id in swarmroom, so a click
+// on one could open the other, and the old one offered Respawn for a conversation that was
+// already running. The row of the running process wins; otherwise the newest.
+func oneRowPerSession(rows []agentRow, running map[string]bool) []agentRow {
+	best := map[string]int{}
+	out := rows[:0:0]
+	for _, r := range rows {
+		i, ok := best[r.SessionID]
+		if !ok || r.SessionID == "" {
+			best[r.SessionID] = len(out)
+			out = append(out, r)
+			continue
+		}
+		o := out[i]
+		live := func(x agentRow) bool { return running[x.SessionID] && x.PID > 0 }
+		if (live(r) && !live(o)) || (live(r) == live(o) && r.StartedAt > o.StartedAt) {
+			out[i] = r
+		}
+	}
 	return out
 }
 

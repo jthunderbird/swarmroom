@@ -141,3 +141,22 @@ func TestMergeWaitingFromFile(t *testing.T) {
 		t.Fatalf("got %v want %v", got, want)
 	}
 }
+
+// A finished background job resumed in a terminal is listed twice by --all (seen 2026-12-07):
+// swarmroom shows it once, as the running process.
+func TestMergeResumedBackgroundOnce(t *testing.T) {
+	all := `[{"id":"597074bb","cwd":"/w","kind":"background","startedAt":1,"sessionId":"597074bb-24f7","state":"done"},
+	{"pid":795800,"cwd":"/w","kind":"interactive","startedAt":2,"sessionId":"597074bb-24f7","status":"idle"},
+	{"pid":5,"cwd":"/x","kind":"interactive","startedAt":3,"sessionId":"aaaaaaaa-1","status":"busy"}]`
+	act := `[{"pid":795800,"cwd":"/w","kind":"interactive","startedAt":2,"sessionId":"597074bb-24f7","status":"idle"},
+	{"pid":5,"cwd":"/x","kind":"interactive","startedAt":3,"sessionId":"aaaaaaaa-1","status":"busy"}]`
+	ss := Merge("local", []byte(act), []byte(all), nil, true)
+	if len(ss) != 2 {
+		t.Fatalf("want 2 sessions, got %d: %+v", len(ss), ss)
+	}
+	for _, s := range ss {
+		if s.SessionID == "597074bb-24f7" && (s.PID != 795800 || s.Kind != "interactive" || !s.Running) {
+			t.Fatalf("kept the wrong row: %+v", s)
+		}
+	}
+}
