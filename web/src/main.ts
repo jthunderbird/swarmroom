@@ -849,17 +849,37 @@ function compose(lid: string) {
   const dk = draftKey(v);
   const d = document.createElement('div');
   d.className = 'composer';
+  // Autocorrect: a phone keyboard turns "ls" into "Is". Off for terminals, on for prompts (prose),
+  // and switchable per kind with the Aa button; the choice is remembered on this device.
+  const acKey = 'swarmroom.autocorrect.' + v.k;
+  let ac = (ls.get(acKey) ?? (v.k === 'session' ? '1' : '0')) === '1';
   d.innerHTML = `<div class="chead"><b>${esc(v.k === 'session' ? 'Message ' + name : 'Command')}</b><span class="sp"></span>
+    <button class="btn ghost acbtn" data-c="ac" title="Autocorrect and capitals from the phone keyboard"></button>
     <button class="btn ghost" data-c="cancel">Cancel</button><button class="btn primary" data-c="send">${ic('send', 'sm')} Send</button></div>
     <textarea placeholder="${v.k === 'session' ? 'Return makes a new line. Send runs the prompt.' : 'Send runs the command.'}"></textarea>`;
   document.body.append(d);
   const ta = $<HTMLTextAreaElement>('textarea', d)!;
+  const setAc = () => {
+    for (const [k, on, off] of [['autocorrect', 'on', 'off'], ['autocapitalize', 'sentences', 'off'], ['autocomplete', 'on', 'off']]) ta.setAttribute(k, ac ? on : off);
+    ta.spellcheck = ac;
+    $('.acbtn', d)!.innerHTML = ac ? 'Autocorrect on' : 'Autocorrect off';
+    $('.acbtn', d)!.classList.toggle('off', !ac);
+  };
+  setAc();
   ta.value = ls.get(dk) ?? '';
   ta.focus();
   ta.addEventListener('input', () => ls.set(dk, ta.value));
   const close = () => { d.remove(); refreshPanes(); };
   d.addEventListener('click', e => {
     const c = (e.target as HTMLElement).closest<HTMLElement>('[data-c]')?.dataset.c;
+    if (c === 'ac') {
+      ac = !ac;
+      ls.set(acKey, ac ? '1' : '0');
+      setAc();
+      // the keyboard reads these when the field gains focus: give it the focus again
+      ta.blur();
+      ta.focus();
+    }
     if (c === 'cancel') close();
     if (c === 'send') {
       const text = ta.value.replace(/\s+$/, '');

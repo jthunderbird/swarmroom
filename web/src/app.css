@@ -73,3 +73,4 @@ body.phone .pswitch .ptab{flex:none;max-width:150px}
 .composer textarea{flex:1;margin:0;border:0;outline:0;resize:none;padding:12px;background:var(--panel);color:var(--text);font:16px/1.45 Inter,system-ui,sans-serif}
 /* the terminal's own touch handling and the page's are off: TermView scrolls by drag itself */
 body.phone .xt{touch-action:none}
+.composer .acbtn{font-size:12px;padding:4px 8px}.composer .acbtn.off{color:var(--faint)}

@@ -173,6 +173,9 @@ export class TermView {
     if (this.opened || this.closed || !this.visible()) return;
     this.term.open(this.el);
     this.opened = true;
+    // xterm already turns autocorrect, capitals and spellcheck off; autocomplete off as well is
+    // what makes some phone keyboards (Samsung, Gboard) stop correcting "ls" to "Is"
+    this.term.textarea?.setAttribute('autocomplete', 'off');
     this.keyboard = this.kb;
     this.resize();
     if (!this.ws) this.connect();
