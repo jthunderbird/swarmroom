@@ -7,7 +7,7 @@ import { FileBrowser } from './files';
 import { folderPicker } from './folderpick';
 import { BrowserView } from './browser';
 import { api, type HostState, type Session, type State, type TermInfo } from './api';
-import { TermView, setAppKeys } from './termview';
+import { TermView, setAppKeys, setTouchScroll, lastDrag } from './termview';
 import { THEMES, type Kind, type Theme, applyTheme, byId, defaultFor } from './themes';
 
 // ================= types =================
@@ -58,7 +58,7 @@ type ViewMode = 'auto' | 'phone' | 'desktop';
 let viewMode = (ls.get('swarmroom.view') as ViewMode) || 'auto';
 const narrow = matchMedia('(max-width: 767px)');
 const isPhone = () => viewMode === 'phone' || (viewMode === 'auto' && narrow.matches);
-function applyPhone() { document.body.classList.toggle('phone', isPhone()); }
+function applyPhone() { document.body.classList.toggle('phone', isPhone()); setTouchScroll(isPhone()); }
 narrow.addEventListener('change', () => { applyPhone(); renderAll(); });
 // the area the on-screen keyboard leaves free: the app and the composer fit in it
 if (window.visualViewport) {
@@ -1581,6 +1581,7 @@ document.addEventListener('click', e => {
   const lid = x?.closest<HTMLElement>('.pane')?.dataset.leaf;
   if (!lid) return;
   const tv = tvOf(lid);
+  if (Date.now() - lastDrag < 400) return; // the end of a scroll, not a tap
   if (findLeaf(lid)?.v.k === 'session' && tv && !rawKb.has(tv) && !tv.term.hasSelection()) compose(lid);
 }, true);
 document.addEventListener('click', async e => {
