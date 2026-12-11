@@ -433,14 +433,14 @@ function railHTML() {
     `<button class="ritem ${current === wsKeyOf(s) ? 'cur' : ''} ${s.ui === 'stale' || s.ui === 'offline' || s.ui === 'failed' ? 'dim' : ''}" data-act="open" data-host="${esc(s.host)}" data-id="${esc(s.id)}"
       ${tip(`${s.name}\n${agentName(s)} on ${hostOf(s.host)?.name ?? s.host} · ${base(s.cwd)}\n${stateText(s)}`)}>${logo(s.harness ?? 'claude')}<span class="sdot ${s.ui}"></span></button>`).join('') : '').join('');
   return `<div class="rail">
-    <button class="ritem" data-act="sidecollapse" ${tip('Show the sidebar')}>${ic('side')}</button>
-    <div class="rsep"></div>
     <button class="ritem pad ${full === 'pad' ? 'on' : ''}" data-act="full" data-app="pad" ${tip('Promptpad (Alt P)')}>${ic('pad', 'lg')}</button>
     <button class="ritem hive ${full === 'hive' ? 'on' : ''}" data-act="full" data-app="hive" ${tip('Hivewire (Alt H)')}>${ic('hive', 'lg')}</button>
     <button class="ritem files ${full === 'files' ? 'on' : ''}" data-act="full" data-app="files" data-host="local" ${tip('Files on this computer (Alt F)')}>${ic('folder')}</button>
     <div class="rsep"></div>
     <button class="ritem" data-act="newsession" ${tip('New session')}>${ic('plus')}</button>
     <div class="rlist">${sessions}</div>
+    <div class="rsep"></div>
+    <button class="ritem" data-act="sidecollapse" ${tip('Show the sidebar')}>${ic('side')}</button>
     <button class="ritem" data-act="settings" ${tip('Settings')}>${ic('sliders')}</button>
   </div>`;
 }
