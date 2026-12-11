@@ -54,7 +54,6 @@ body{display:flex;flex-direction:column;height:100vh;height:100dvh}
 .search span{flex:1}
 
 .scroll{flex:1;overflow:auto;padding:4px 0 10px;min-height:0}
-.scroll::-webkit-scrollbar{width:8px}.scroll::-webkit-scrollbar-thumb{background:var(--border);border-radius:8px}
 .sec{display:flex;align-items:center;gap:6px;padding:12px 14px 4px;color:var(--faint);font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
 .sec .sp{flex:1}
 .grp{display:flex;align-items:center;gap:8px;padding:10px 14px 2px;color:var(--faint);font-size:10px;font-weight:600;letter-spacing:.08em;text-transform:uppercase}
@@ -235,7 +234,6 @@ body{display:flex;flex-direction:column;height:100vh;height:100dvh}
 /* ---------- claude session ---------- */
 .cc{flex:1;min-height:0;background:var(--term);color:var(--term-text);font:12.5px/1.6 var(--mono);display:flex;flex-direction:column}
 .cc .log{flex:1;overflow:auto;padding:14px 16px 6px}
-.cc .log::-webkit-scrollbar{width:8px}.cc .log::-webkit-scrollbar-thumb{background:var(--border);border-radius:8px}
 .ln{white-space:pre-wrap;word-break:break-word}
 .ln.u{color:var(--text);background:color-mix(in srgb,var(--text) 5%,transparent);border-radius:6px;padding:4px 8px;margin:8px 0}
 .ln.u::before{content:'> ';color:var(--faint)}

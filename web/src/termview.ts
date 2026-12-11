@@ -127,7 +127,7 @@ export class TermView {
     // otherwise) is copied as soon as it is made, like Claude Code does.
     // A click in the pane is someone starting to use it: fit it to the pane again (and take the
     // size back from another view, as typing does).
-    this.el.addEventListener('mousedown', () => { this.touched = Date.now(); this.claimFit(); }, true);
+    this.el.addEventListener('mousedown', e => { if ((e.target as Element).closest('.xsb')) return; this.touched = Date.now(); this.claimFit(); }, true);
     this.el.addEventListener('mouseup', () => {
       this.touched = Date.now();
       setTimeout(() => { if (this.term.hasSelection()) copyText(this.term.getSelection()); });
@@ -142,6 +142,7 @@ export class TermView {
       copyText(this.term.getSelection());
     });
     this.touchScroll();
+    this.scrollBar();
     this.term.onData(d => this.send(new TextEncoder().encode(d)));
     this.term.onBinary(d => this.send(Uint8Array.from(d, c => c.charCodeAt(0))));
     // xterm must be opened on an element that is in the page and has a size; opened while
@@ -181,6 +182,62 @@ export class TermView {
     this.resize();
     if (!this.ws) this.connect();
     if (this.wantFocus) this.term.focus();
+  }
+
+  /** The terminal's own scroll bar. xterm's native one sits under the text layer and cannot be
+   *  grabbed, so it is hidden and this one, drawn the same as every scroll bar in swarmroom (a
+   *  thin thumb, no track), is laid over the right edge: drag the thumb, or click above or below
+   *  it to move a page. It shows only when there is scrollback. */
+  private scrollBar() {
+    const bar = document.createElement('div');
+    bar.className = 'xsb';
+    const thumb = document.createElement('div');
+    bar.append(thumb);
+    this.el.append(bar);
+    const metrics = () => {
+      const b = this.term.buffer.active;
+      return { total: b.length, rows: this.term.rows, at: b.viewportY, h: bar.clientHeight };
+    };
+    const paint = () => {
+      const m = metrics();
+      const max = m.total - m.rows;
+      bar.hidden = max <= 0;
+      if (max <= 0) return;
+      const th = Math.max(24, m.h * m.rows / m.total);
+      thumb.style.height = th + 'px';
+      thumb.style.transform = `translateY(${(m.h - th) * m.at / max}px)`;
+    };
+    let pending = 0;
+    const later = () => { if (!pending) pending = requestAnimationFrame(() => { pending = 0; paint(); }); };
+    this.term.onScroll(later);
+    this.term.onRender(later);
+    this.term.onResize(later);
+    const lineAt = (y: number, grab: number) => {
+      const m = metrics();
+      const th = Math.max(24, m.h * m.rows / m.total);
+      const r = bar.getBoundingClientRect();
+      const f = Math.min(1, Math.max(0, (y - r.top - grab) / Math.max(1, m.h - th)));
+      return Math.round(f * (m.total - m.rows));
+    };
+    bar.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const tr = thumb.getBoundingClientRect();
+      if (e.target !== thumb) {
+        // a click on the track moves a page toward it
+        this.term.scrollPages(e.clientY < tr.top ? -1 : 1);
+        return;
+      }
+      const grab = e.clientY - tr.top;
+      bar.setPointerCapture(e.pointerId);
+      bar.classList.add('drag');
+      const move = (ev: PointerEvent) => this.term.scrollToLine(lineAt(ev.clientY, grab));
+      const up = () => { bar.classList.remove('drag'); bar.removeEventListener('pointermove', move); bar.removeEventListener('pointerup', up); bar.removeEventListener('pointercancel', up); };
+      bar.addEventListener('pointermove', move);
+      bar.addEventListener('pointerup', up);
+      bar.addEventListener('pointercancel', up);
+    });
+    for (const t of ['mousedown', 'mouseup', 'click', 'wheel'] as const) bar.addEventListener(t, e => { if (t !== 'wheel') e.preventDefault(); e.stopPropagation(); }, { passive: t !== 'wheel' } as AddEventListenerOptions);
   }
 
   /** On a touch screen, dragging a finger up or down scrolls the terminal, with a little momentum. Each
