@@ -7,7 +7,7 @@ import { FileBrowser } from './files';
 import { folderPicker } from './folderpick';
 import { BrowserView } from './browser';
 import { api, type HostState, type Session, type State, type TermInfo } from './api';
-import { TermView, setAppKeys, setTouchScroll, lastDrag } from './termview';
+import { TermView, setAppKeys, lastDrag } from './termview';
 import { THEMES, type Kind, type Theme, applyTheme, byId, defaultFor } from './themes';
 
 // ================= types =================
@@ -58,7 +58,7 @@ type ViewMode = 'auto' | 'phone' | 'desktop';
 let viewMode = (ls.get('swarmroom.view') as ViewMode) || 'auto';
 const narrow = matchMedia('(max-width: 767px)');
 const isPhone = () => viewMode === 'phone' || (viewMode === 'auto' && narrow.matches);
-function applyPhone() { document.body.classList.toggle('phone', isPhone()); setTouchScroll(isPhone()); }
+function applyPhone() { document.body.classList.toggle('phone', isPhone()); }
 narrow.addEventListener('change', () => { applyPhone(); renderAll(); });
 // the area the on-screen keyboard leaves free: the app and the composer fit in it
 if (window.visualViewport) {
@@ -1756,12 +1756,25 @@ function driveTakeovers() {
 let polling = false;
 // how long a respawn has been going, in its pane
 setInterval(() => { for (const e of $$<HTMLElement>('.actsecs')) e.textContent = `(${Math.round((Date.now() - +e.dataset.since!) / 1000)} s)`; }, 1000);
+// This page's own script; swarmroom reports the one it serves now (State.ui). They differ when
+// swarmroom was updated while this page stayed open (an installed app's window lives for days):
+// load the new page, at most once a minute so a mismatch that does not go away cannot loop.
+const myBuild = new URL(import.meta.url).pathname.split('/').pop() ?? '';
+function reloadIfStale() {
+  if (!S?.ui || !myBuild.startsWith('index-') || S.ui === myBuild) return;
+  if (document.querySelector('.composer')) return; // not while a message is being written
+  const last = Number(sessionStorage.getItem('swarmroom.reloaded') || 0);
+  if (Date.now() - last < 60000) return;
+  sessionStorage.setItem('swarmroom.reloaded', String(Date.now()));
+  location.reload();
+}
 async function poll(force = false) {
   if (polling && !force) return;
   polling = true;
   try {
     const first = !S;
     S = await api.state();
+    reloadIfStale();
     for (const [k, t] of pending) if (Date.now() - t > 60000 || findSession(k.split('|')[0], k.split('|')[1])) pending.delete(k);
     if (first) {
       // first visit on this device: open the most interesting session instead of an empty pane

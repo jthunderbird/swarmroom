@@ -56,9 +56,10 @@ function osc52Text(data: string): string | null {
 
 /** Keys the app handles itself even while a terminal has focus. */
 export let appKeys: (e: KeyboardEvent) => boolean = () => false;
-/** Phone view: a finger dragged over a terminal scrolls it (see TermView.touchScroll). */
-let touchOn = false;
-export function setTouchScroll(on: boolean) { touchOn = on; }
+/** A finger dragged over a terminal scrolls it (see TermView.touchScroll), on any touch screen:
+ *  a phone, an unfolded foldable or a tablet showing the desktop layout, a touch laptop. A mouse
+ *  is not affected (touch events only come from fingers). */
+const touchOn = true;
 /** When the last finger drag over a terminal ended: the tap that a drag also fires is not a tap. */
 export let lastDrag = 0;
 export function setAppKeys(f: (e: KeyboardEvent) => boolean) { appKeys = f; }
@@ -182,7 +183,7 @@ export class TermView {
     if (this.wantFocus) this.term.focus();
   }
 
-  /** On a phone, dragging a finger up or down scrolls the terminal, with a little momentum. Each
+  /** On a touch screen, dragging a finger up or down scrolls the terminal, with a little momentum. Each
    *  line of movement becomes one mouse-wheel line on the terminal, so it does what the wheel
    *  does there: scroll the scrollback, or, for a program that takes the mouse or draws a full
    *  screen (Claude Code, Codex, OpenCode), scroll inside that program. */
