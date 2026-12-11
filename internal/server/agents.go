@@ -552,6 +552,7 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 		}
 	}
 	if c == nil {
+		log.Printf("ws %s on %s: agent not connected", aid, host)
 		http.Error(w, "agent not connected", 503)
 		return
 	}
@@ -559,6 +560,7 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 	rows, _ := strconv.Atoi(r.URL.Query().Get("rows"))
 	st, err := c.Attach(aid, cols, rows)
 	if err != nil {
+		log.Printf("ws %s on %s: attach: %v", aid, host, err)
 		http.Error(w, err.Error(), 404)
 		return
 	}
@@ -668,6 +670,7 @@ func (s *Server) wsHeld(w http.ResponseWriter, r *http.Request, host, aid string
 				ws.Close(websocket.StatusServiceRestart, "agent restarted")
 				return
 			}
+			log.Printf("ws %s on %s: terminal ended (stream: %v)", aid, host, err)
 			ws.Close(websocket.StatusNormalClosure, "exited")
 			return
 		}
