@@ -46,7 +46,7 @@ Add a host from your `~/.ssh/config` (or `user@host`) and its sessions, terminal
 
 ![The Files page: browse a host, drag files in from your file manager, download, rename, drag between two hosts](docs/img/files.png)
 
-The Files button opens a file browser for this computer or any host (pick it at the top). Drag files or folders in from your file manager to upload, download with a click (folders come as a zip), rename, delete, make folders, and drag between two Files panes to copy from one host to another. It works the same on Windows, Linux and macOS, locally and over SSH.
+The Files button opens a file browser for this computer or any host (pick it at the top). Upload files or a whole folder with the toolbar buttons, or drag files and folders in from your file manager (an upload of many files shows one overall progress bar above the per-file ones), download with a click (folders come as a zip), rename, delete, make folders, and drag between two Files panes to copy from one host to another. It works the same on Windows, Linux and macOS, locally and over SSH.
 
 ### Browser panes
 

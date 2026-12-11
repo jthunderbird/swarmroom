@@ -117,7 +117,8 @@ export class FileBrowser {
         <button class="iconbtn" data-a="refresh" title="Refresh">${ic('refresh', 'sm')}</button>
         <div class="fb-path" title="Click to type a path">${l ? `<div class="crumbs">${this.crumbs()}</div><input class="pin" value="${esc(l.path)}" spellcheck="false" hidden><button class="pedit" title="Type a path (Ctrl+L)">${ic('pencil', 'xs')}</button>` : ''}</div>
         <button class="iconbtn" data-a="mkdir" title="New folder" ${l && l.path !== 'drives:' ? '' : 'disabled'}>${ic('folderplus', 'sm')}</button>
-        <button class="iconbtn" data-a="upload" title="Upload files here (or drag them in)" ${l && l.path !== 'drives:' ? '' : 'disabled'}>${ic('upload', 'sm')}</button>
+        <button class="iconbtn" data-a="upload" title="Upload files here (or drag files and folders in)" ${l && l.path !== 'drives:' ? '' : 'disabled'}>${ic('upload', 'sm')}</button>
+        <button class="iconbtn" data-a="uploaddir" title="Upload a folder here, with everything in it" ${l && l.path !== 'drives:' ? '' : 'disabled'}>${ic('folderup', 'sm')}</button>
         <button class="iconbtn" data-a="download" title="Download the selection (folders as a zip)" ${sel.length ? '' : 'disabled'}>${ic('download', 'sm')}</button>
         <button class="iconbtn" data-a="rename" title="Rename (F2)" ${sel.length === 1 ? '' : 'disabled'}>${ic('pencil', 'sm')}</button>
         <button class="iconbtn" data-a="delete" title="Delete (Del)" ${sel.length ? '' : 'disabled'}>${ic('trash', 'sm')}</button>
@@ -132,13 +133,20 @@ export class FileBrowser {
         ${l && !this.err && !es.length ? '<div class="fb-none">Empty folder. Drop files here to upload.</div>' : ''}
         <div class="fb-drop">${ic('upload', 'lg')}<b>Drop to upload to ${esc(this.c.hostName)}</b></div>
       </div>
-      ${tr.length ? `<div class="fb-xfer">${tr.map(t => `<div><span class="nm">${esc(t.name)}</span><span class="bar"><i style="width:${t.pct}%"></i></span></div>`).join('')}</div>` : ''}
+      ${tr.length ? `<div class="fb-xfer">${this.batch ? `<div class="all"><span class="nm">${this.batchText()}</span><span class="bar"><i style="width:${this.batchPct()}%"></i></span></div>` : ''}${tr.map(t => `<div><span class="nm">${esc(t.name)}</span><span class="bar"><i style="width:${t.pct}%"></i></span></div>`).join('')}</div>` : ''}
       <div class="fb-foot"><span>${this.c.hostName ? esc(this.c.hostName) : ''}</span><span>${es.length} item${es.length === 1 ? '' : 's'}${sel.length ? ` · ${sel.length} selected` : ''}</span></div>
-      <input type="file" class="fb-file" multiple hidden>`;
+      <input type="file" class="fb-file" multiple hidden>
+      <input type="file" class="fb-dir" webkitdirectory multiple hidden>`;
     const crumbs = this.root.querySelector<HTMLElement>('.crumbs');
     if (crumbs) crumbs.scrollLeft = crumbs.scrollWidth;
     const lst = this.root.querySelector('.fb-list') as HTMLElement;
     lst.scrollTop = scroll;
+    // a folder chosen in the picker: every file in it, under the folder's own name
+    (this.root.querySelector('.fb-dir') as HTMLInputElement).onchange = ev => {
+      const f = (ev.target as HTMLInputElement).files;
+      if (f?.length) void this.upload([...f].map(file => ({ file, rel: file.webkitRelativePath || file.name })), this.l!.path);
+      (ev.target as HTMLInputElement).value = '';
+    };
     (this.root.querySelector('.fb-file') as HTMLInputElement).onchange = ev => {
       const f = (ev.target as HTMLInputElement).files;
       if (f?.length) void this.upload([...f].map(file => ({ file, rel: file.name })), this.l!.path);
@@ -221,6 +229,7 @@ export class FileBrowser {
       case 'refresh': void this.refresh(); break;
       case 'mkdir': void this.mkdir(); break;
       case 'upload': (this.root.querySelector('.fb-file') as HTMLInputElement).click(); break;
+      case 'uploaddir': (this.root.querySelector('.fb-dir') as HTMLInputElement).click(); break;
       case 'download': this.download(this.selected().map(x => x.name)); break;
       case 'rename': void this.rename(); break;
       case 'delete': void this.del(); break;
@@ -238,8 +247,8 @@ export class FileBrowser {
     m.className = 'fb-menu';
     const sel = this.selected();
     const items: [string, string, string][] = sel.length
-      ? [['download', 'download', 'Download' + (sel.some(x => x.dir) ? ' (folders as zip)' : '')], ...(sel.length === 1 ? [['rename', 'pencil', 'Rename'] as [string, string, string]] : []), ['delete', 'trash', 'Delete'], ['sep', '', ''], ['mkdir', 'folderplus', 'New folder'], ['upload', 'upload', 'Upload here…']]
-      : [['mkdir', 'folderplus', 'New folder'], ['upload', 'upload', 'Upload here…'], ['refresh', 'refresh', 'Refresh']];
+      ? [['download', 'download', 'Download' + (sel.some(x => x.dir) ? ' (folders as zip)' : '')], ...(sel.length === 1 ? [['rename', 'pencil', 'Rename'] as [string, string, string]] : []), ['delete', 'trash', 'Delete'], ['sep', '', ''], ['mkdir', 'folderplus', 'New folder'], ['upload', 'upload', 'Upload files here…'], ['uploaddir', 'folderup', 'Upload a folder here…']]
+      : [['mkdir', 'folderplus', 'New folder'], ['upload', 'upload', 'Upload files here…'], ['uploaddir', 'folderup', 'Upload a folder here…'], ['refresh', 'refresh', 'Refresh']];
     m.innerHTML = items.map(([a, i, t]) => a === 'sep' ? '<div class="sep"></div>' : `<button data-m="${a}">${ic(i, 'sm')}${t}</button>`).join('');
     m.style.left = Math.min(e.clientX, innerWidth - 200) + 'px';
     m.style.top = Math.min(e.clientY, innerHeight - items.length * 30 - 20) + 'px';
@@ -301,29 +310,44 @@ export class FileBrowser {
       overwrite = true;
     }
     let failed = 0;
+    // the whole upload: one bar over the per-file ones, by bytes
+    const b = this.batch = { files: files.length, done: 0, total: files.reduce((n, f) => n + f.file.size, 0), sent: 0 };
     for (const f of files) {
       const target = (dir.endsWith(sep) ? dir : dir + sep) + f.rel.split('/').join(sep);
       const id = ++this.tid;
+      const sentBefore = b.sent;
       this.transfers.set(id, { name: f.rel, pct: 0 });
       this.render();
       try {
         await new Promise<void>((res, rej) => {
           const x = new XMLHttpRequest();
           x.open('PUT', this.url('put?path=' + encodeURIComponent(target) + (overwrite ? '&overwrite=1' : '') + '&mtime=' + f.file.lastModified));
-          x.upload.onprogress = ev => { const t = this.transfers.get(id); if (t && ev.lengthComputable) { t.pct = Math.round(ev.loaded / ev.total * 100); this.paintXfer(); } };
+          x.upload.onprogress = ev => { const t = this.transfers.get(id); if (t && ev.lengthComputable) { t.pct = Math.round(ev.loaded / ev.total * 100); b.sent = sentBefore + Math.min(ev.loaded, f.file.size); this.paintXfer(); } };
           x.onload = () => { if (x.status < 300) res(); else { let m = x.statusText; try { m = JSON.parse(x.responseText).error || m; } catch { /* keep */ } rej(new Error(m)); } };
           x.onerror = () => rej(new Error('network error'));
           x.send(f.file);
         });
       } catch (e) { failed++; this.c.toast(`${f.rel}: ${(e as Error).message}`, 'err'); }
+      b.done++;
+      b.sent = sentBefore + f.file.size;
       this.transfers.delete(id);
     }
+    this.batch = null;
     if (files.length - failed) this.c.toast(`Uploaded ${files.length - failed} file${files.length - failed === 1 ? '' : 's'} to ${this.c.hostName}`);
     await this.refresh();
   }
 
+  private batch: { files: number; done: number; total: number; sent: number } | null = null;
+  private batchPct() { const b = this.batch!; return b.total ? Math.round(b.sent / b.total * 100) : Math.round(b.done / Math.max(1, b.files) * 100); }
+  private batchText() { const b = this.batch!; return `${b.files === 1 ? 'Uploading' : `${Math.min(b.done + 1, b.files)} of ${b.files} files`} · ${size(b.sent)} of ${size(b.total)} · ${this.batchPct()}%`; }
+
   private paintXfer() {
-    const rows = this.root.querySelectorAll<HTMLElement>('.fb-xfer > div');
+    const all = this.root.querySelector<HTMLElement>('.fb-xfer > .all');
+    if (all && this.batch) {
+      (all.querySelector('.nm') as HTMLElement).textContent = this.batchText();
+      (all.querySelector('i') as HTMLElement).style.width = this.batchPct() + '%';
+    }
+    const rows = this.root.querySelectorAll<HTMLElement>('.fb-xfer > div:not(.all)');
     [...this.transfers.values()].forEach((t, i) => { const b = rows[i]?.querySelector('i') as HTMLElement | null; if (b) b.style.width = t.pct + '%'; });
   }
 

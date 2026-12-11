@@ -456,7 +456,7 @@ function renderSide() {
 }
 
 // ================= pane bodies (persistent) =================
-interface Body { key: string; el: HTMLElement; tv?: TermView; bw?: BrowserView; dispose(): void; gone?(): void }
+interface Body { key: string; el: HTMLElement; tv?: TermView; bw?: BrowserView; dispose(): void; gone?(): void; ended?: { at: number; why: 'exited' | 'lost'; term: string } }
 const bodies = new Map<string, Body>();
 const frames: Record<string, HTMLIFrameElement> = {};
 
@@ -609,7 +609,13 @@ function makeBody(l: Leaf, key: string): Body {
       b.tv = new TermView(ht);
       b.tv.keyboard = !isPhone();
       b.tv.onFirstData = () => ld.done();
-      b.tv.onExit = () => { ld.done(); el.insertAdjacentHTML('beforeend', card('Session ended', `${esc(agentName(s))} exited in this terminal. The conversation is on disk.`, '')); };
+      b.tv.onExit = why => {
+        ld.done();
+        b.ended = { at: Date.now(), why, term: ht };
+        el.insertAdjacentHTML('beforeend', why === 'lost'
+          ? card('Connection lost', 'swarmroom could not reach this session for a while (the phone slept, or the network dropped). It reconnects when the session answers again.', `<button class="btn primary" data-act="reattach" data-leaf="${l.id}">${ic('refresh', 'sm')} Reconnect</button>`)
+          : card('Session ended', `${esc(agentName(s))} exited in this terminal. The conversation is on disk.`, ''));
+      };
       el.prepend(b.tv.el);
       if (focus === l.id && !isPhone()) b.tv.focus();
     } else if (mode === 'attach' && s) {
@@ -727,6 +733,23 @@ function bodyFor(l: Leaf): Body {
   bodies.set(l.tid, b);
   return b;
 }
+/** A session view that lost its connection, or was told its terminal ended, while swarmroom still
+ *  lists that session as running in that same terminal: connect it again. A phone that slept or
+ *  lost signal for half a minute used to show "Session ended" for a session that never stopped.
+ *  Tried at most every 10 s per view. */
+function reviveEnded(force = false) {
+  for (const l of leaves()) {
+    const b = bodies.get(l.tid);
+    if (!b?.ended || l.v.k !== 'session') continue;
+    if (!force && Date.now() - b.ended.at < 10000) continue;
+    const s = findSession(l.v.host, l.v.id);
+    if (!s?.running || heldTerm(l.v.host, l.v.id, s) !== b.ended.term) continue;
+    b.dispose();
+    bodies.delete(l.tid);
+  }
+}
+addEventListener('visibilitychange', () => { if (!document.hidden) void poll(true).then(() => { reviveEnded(true); refreshPanes(); }); });
+addEventListener('online', () => void poll(true).then(() => { reviveEnded(true); refreshPanes(); }));
 function gcBodies() {
   const live = new Set(allLeaves().flatMap(l => l.tabs.map(t => t.id)));
   for (const [id, b] of bodies) if (!live.has(id)) { b.gone?.(); b.dispose(); bodies.delete(id); }
@@ -1785,6 +1808,7 @@ async function poll(force = false) {
       renderAll();
       endUnshownTerms();
     } else {
+      reviveEnded();
       renderSide(); renderTop(); renderStatus(); refreshPanes();
     }
     driveTakeovers();

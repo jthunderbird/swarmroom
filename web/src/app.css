@@ -74,3 +74,4 @@ body.phone .pswitch .ptab{flex:none;max-width:150px}
 /* the terminal's own touch handling and the page's are off: TermView scrolls by drag itself */
 .xt{touch-action:none}
 .composer .acbtn{font-size:12px;padding:4px 8px}.composer .acbtn.off{color:var(--faint)}
+.fb-xfer>.all{color:var(--text);font-weight:600}.fb-xfer>.all .bar i{background:var(--ok)}
