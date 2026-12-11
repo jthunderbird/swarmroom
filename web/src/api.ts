@@ -24,7 +24,7 @@ export interface HostState {
 }
 export interface TermInfo { id: string; host: string; kind: 'shell' | 'attach'; session?: string; title: string; cwd?: string; alive: boolean; started: string; viewers: number; mine?: boolean }
 export interface State {
-  version: string; hosts: HostState[]; terms: TermInfo[];
+  version: string; ui?: string; hosts: HostState[]; terms: TermInfo[];
   hivewire: { running: boolean; error?: string };
   pad: { version?: string; error?: string };
   settings: { remoteControlDefault: boolean; padSendSubmits?: boolean };

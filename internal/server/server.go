@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -258,6 +259,23 @@ func (s *Server) Handler() http.Handler {
 	return open(mux)
 }
 
+var uiAsset = regexp.MustCompile(`assets/(index-[^"]+\.js)`)
+
+// uiBuild names the page script this swarmroom serves (its file name carries a hash of its
+// content). A page loaded from an older swarmroom sees a different name and reloads: an
+// installed app's window (a PWA, a phone's) can stay open for days across updates and would
+// keep running the old page, while showing the new version number.
+func uiBuild() string {
+	b, err := dist.ReadFile("dist/index.html")
+	if err != nil {
+		return ""
+	}
+	if m := uiAsset.FindSubmatch(b); m != nil {
+		return string(m[1])
+	}
+	return ""
+}
+
 // open allows any origin. swarmroom has no login yet (a login page is planned); it is meant
 // to be opened from other machines, so access is controlled by who can reach the port.
 func open(next http.Handler) http.Handler {
@@ -356,6 +374,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	c := s.cfg.Get()
 	writeJSON(w, map[string]any{
 		"version":  Version,
+		"ui":       uiBuild(),
 		"hosts":    hs,
 		"terms":    terms,
 		"hivewire": s.hive.Status(),
