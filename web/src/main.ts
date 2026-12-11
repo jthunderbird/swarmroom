@@ -422,8 +422,38 @@ function toolsPanel() {
   }).join('');
   return `<div class="tools">${h.local ? '' : `<div class="toolshost">${ic('server', 'xs')} ${esc(h.name)}</div>`}${rows}</div>`;
 }
+// The sidebar can be collapsed to a rail of icons (desktop layout only; a phone has its drawer):
+// the apps, every session as its tool's logo with its status dot, settings. Each does what its
+// full entry does, and the rail stays a rail; hovering shows what it is.
+let sideCollapsed = ls.get('swarmroom.sidecollapsed') === '1';
+const railed = () => sideCollapsed && !isPhone();
+function railHTML() {
+  const tip = (t: string) => `data-tip="${esc(t)}"`;
+  const sessions = (S?.hosts ?? []).map(h => h.sessions.length ? `<div class="rsep" ${tip(h.name)}></div>` + h.sessions.map(s =>
+    `<button class="ritem ${current === wsKeyOf(s) ? 'cur' : ''} ${s.ui === 'stale' || s.ui === 'offline' || s.ui === 'failed' ? 'dim' : ''}" data-act="open" data-host="${esc(s.host)}" data-id="${esc(s.id)}"
+      ${tip(`${s.name}\n${agentName(s)} on ${hostOf(s.host)?.name ?? s.host} · ${base(s.cwd)}\n${stateText(s)}`)}>${logo(s.harness ?? 'claude')}<span class="sdot ${s.ui}"></span></button>`).join('') : '').join('');
+  return `<div class="rail">
+    <button class="ritem" data-act="sidecollapse" ${tip('Show the sidebar')}>${ic('side')}</button>
+    <div class="rsep"></div>
+    <button class="ritem pad ${full === 'pad' ? 'on' : ''}" data-act="full" data-app="pad" ${tip('Promptpad (Alt P)')}>${ic('pad', 'lg')}</button>
+    <button class="ritem hive ${full === 'hive' ? 'on' : ''}" data-act="full" data-app="hive" ${tip('Hivewire (Alt H)')}>${ic('hive', 'lg')}</button>
+    <button class="ritem files ${full === 'files' ? 'on' : ''}" data-act="full" data-app="files" data-host="local" ${tip('Files on this computer (Alt F)')}>${ic('folder')}</button>
+    <div class="rsep"></div>
+    <button class="ritem" data-act="newsession" ${tip('New session')}>${ic('plus')}</button>
+    <div class="rlist">${sessions}</div>
+    <button class="ritem" data-act="settings" ${tip('Settings')}>${ic('sliders')}</button>
+  </div>`;
+}
 function renderSide() {
   const side = $('#side')!;
+  document.body.classList.toggle('sidecol', railed());
+  if (railed()) {
+    const st = $('.rlist', side)?.scrollTop ?? 0;
+    side.innerHTML = railHTML();
+    const rl = $('.rlist', side);
+    if (rl) rl.scrollTop = st;
+    return;
+  }
   const scroll = $('.scroll', side)?.scrollTop ?? 0;
   const ss = allSessions();
   const c = (u: string) => ss.filter(s => s.ui === u).length;
@@ -450,10 +480,32 @@ function renderSide() {
     <div class="sidefoot">
       ${toolsPanel()}
       <button class="iconbtn" data-act="settings" title="Settings">${ic('sliders')}</button>
+      <button class="iconbtn hide-narrow" data-act="sidecollapse" title="Collapse the sidebar to icons">${ic('side')}</button>
     </div>`;
   const sc = $('.scroll', side);
   if (sc) sc.scrollTop = scroll;
 }
+
+// Hover labels for the rail: right of the icon, at once (a title shows late and small).
+let tipEl: HTMLDivElement | null = null;
+function hideTip() { tipEl?.remove(); tipEl = null; }
+document.addEventListener('mouseover', e => {
+  const t = (e.target as HTMLElement).closest<HTMLElement>('#side [data-tip]');
+  if (!t || !railed()) { hideTip(); return; }
+  if (tipEl?.dataset.for === t.dataset.tip) return;
+  hideTip();
+  if (!t.dataset.tip) return;
+  tipEl = document.createElement('div');
+  tipEl.className = 'railtip';
+  tipEl.dataset.for = t.dataset.tip;
+  const [first, ...rest] = t.dataset.tip.split('\n');
+  tipEl.innerHTML = `<b>${esc(first)}</b>${rest.map(x => `<small>${esc(x)}</small>`).join('')}`;
+  document.body.append(tipEl);
+  const r = t.getBoundingClientRect();
+  tipEl.style.left = r.right + 8 + 'px';
+  tipEl.style.top = Math.max(4, Math.min(innerHeight - tipEl.offsetHeight - 4, r.top + r.height / 2 - tipEl.offsetHeight / 2)) + 'px';
+});
+document.addEventListener('mousedown', hideTip, true);
 
 // ================= pane bodies (persistent) =================
 interface Body { key: string; el: HTMLElement; tv?: TermView; bw?: BrowserView; dispose(): void; gone?(): void; ended?: { at: number; why: 'exited' | 'lost'; term: string } }
@@ -494,9 +546,26 @@ function bodyKey(v: View): string {
 function card(title: string, text: string, buttons: string, dot = '') {
   return `<div class="blocker"><div class="card"><h3>${dot ? `<span class="sdot ${dot}"></span>` : ''}${title}</h3><p>${text}</p><div class="row">${buttons}</div></div></div>`;
 }
+// One scroll bar look everywhere (see "scroll bars" in app.css): Promptpad and Hivewire are pages
+// of their own in frames, so they get the same rules, in this theme's colors.
+function frameScrollbars(f: HTMLIFrameElement) {
+  try {
+    const d = f.contentDocument;
+    if (!d?.head) return;
+    const cs = getComputedStyle(document.documentElement);
+    const thumb = cs.getPropertyValue('--border2').trim(), hover = cs.getPropertyValue('--muted').trim();
+    let st = d.getElementById('swarmroom-scrollbars');
+    if (!st) { st = d.createElement('style'); st.id = 'swarmroom-scrollbars'; d.head.append(st); }
+    st.textContent = `::-webkit-scrollbar{width:10px;height:10px;background:transparent}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{background:${thumb};border-radius:8px;border:2px solid transparent;background-clip:padding-box;min-height:24px}
+::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{background-color:${hover}}
+@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:${thumb} transparent}}`;
+  } catch { /* not same-origin: leave it */ }
+}
 function iframe(src: string) {
   const f = document.createElement('iframe');
   f.className = 'appframe';
+  f.addEventListener('load', () => frameScrollbars(f));
   f.src = src;
   f.setAttribute('allow', 'clipboard-read; clipboard-write');
   return f;
@@ -1603,6 +1672,7 @@ function setTheme(t: Theme) {
   paintTitleBar();
   for (const b of bodies.values()) b.tv?.setTheme(theme === 'light');
   syncPadTheme();
+  for (const f of $$<HTMLIFrameElement>('iframe.appframe')) frameScrollbars(f);
   renderSide(); renderTop();
 }
 
@@ -1645,6 +1715,7 @@ document.addEventListener('click', async e => {
     case 'rcon': e.stopPropagation(); void turnOnRC(host, id); break;
     case 'hmenu': e.stopPropagation(); hostMenu(t, id); break;
     case 'home': switchTo('home'); break;
+    case 'sidecollapse': sideCollapsed = !sideCollapsed; ls.set('swarmroom.sidecollapsed', sideCollapsed ? '1' : '0'); hideTip(); renderSide(); break;
     case 'phonepane': focus = t.dataset.leaf!; renderAll(); break;
     case 'key': tvOf(t.dataset.leaf!)?.keys(KEYS.find(x => x[0] === t.dataset.k)![2]); break;
     case 'compose': compose(t.dataset.leaf!); break;
