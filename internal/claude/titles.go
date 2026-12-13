@@ -158,3 +158,40 @@ func localMtimes(agents []byte) map[string]int64 {
 	}
 	return out
 }
+
+// TranscriptTitle is the title of the transcript at path ("" if it has none), looking only at
+// its last 2 MB and first 4 MB, so listing many old transcripts stays quick.
+func TranscriptTitle(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	titleMu.Lock()
+	e, ok := titleCache[path]
+	titleMu.Unlock()
+	if ok && e.size == st.Size() {
+		return e.title
+	}
+	const tail, head = 2 << 20, 4 << 20
+	var t string
+	if st.Size() > tail {
+		_, _ = f.Seek(st.Size()-tail, io.SeekStart)
+	}
+	if b, _ := io.ReadAll(io.LimitReader(f, tail)); len(b) > 0 {
+		t = titleIn(b)
+	}
+	if t == "" && st.Size() > tail {
+		_, _ = f.Seek(0, io.SeekStart)
+		b, _ := io.ReadAll(io.LimitReader(f, head))
+		t = titleIn(b)
+	}
+	titleMu.Lock()
+	titleCache[path] = titleEntry{st.Size(), t}
+	titleMu.Unlock()
+	return t
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jthunderbird/swarmroom/internal/fsx"
+	"github.com/jthunderbird/swarmroom/internal/history"
 	"github.com/jthunderbird/swarmroom/internal/usage"
 	"io"
 	"net"
@@ -179,6 +180,15 @@ func (c *Client) Tools() ([]usage.Tool, error) {
 	}
 	err := c.call(Req{Op: "tools"}, &r)
 	return r.Tools, err
+}
+
+// History lists the conversations the coding tools keep on the agent's computer, newest first.
+func (c *Client) History() ([]history.Entry, error) {
+	var r struct {
+		Entries []history.Entry `json:"entries"`
+	}
+	err := c.call(Req{Op: "history"}, &r)
+	return r.Entries, err
 }
 
 // FsList lists a folder on the agent's computer.

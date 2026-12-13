@@ -6,7 +6,7 @@ import { logo } from './logos';
 import { FileBrowser } from './files';
 import { folderPicker } from './folderpick';
 import { BrowserView } from './browser';
-import { api, type HostState, type Session, type State, type TermInfo } from './api';
+import { api, type HistoryEntry, type HostState, type Session, type State, type TermInfo } from './api';
 import { TermView, setAppKeys, lastDrag } from './termview';
 import { THEMES, type Kind, type Theme, applyTheme, byId, defaultFor } from './themes';
 
@@ -379,7 +379,84 @@ function hostHead(h: HostState) {
 }
 function hostBlock(h: HostState) {
   return `<div class="host ${closedHosts.has(h.id) ? 'closed' : ''}">${hostHead(h)}
-    <div class="items">${h.sessions.map(sessionItem).join('') || `<div class="none"${h.errorDetail ? ` title="${esc(h.errorDetail)}"` : ''}>${h.polled ? (h.reachable ? 'No sessions' : esc(h.error || 'unreachable') + (h.errorDetail && h.errorDetail !== h.error ? ' <span class="more">(hover for details)</span>' : '')) : 'Checking…'}</div>`}</div></div>`;
+    <div class="items">${h.sessions.map(sessionItem).join('') || `<div class="none"${h.errorDetail ? ` title="${esc(h.errorDetail)}"` : ''}>${h.polled ? (h.reachable ? 'No sessions' : esc(h.error || 'unreachable') + (h.errorDetail && h.errorDetail !== h.error ? ' <span class="more">(hover for details)</span>' : '')) : 'Checking…'}</div>`}
+    ${h.reachable && !h.noClaude || (h.tools ?? []).length ? olderBlock(h) : ''}</div></div>`;
+}
+
+// ---- older sessions: conversations the coding tools keep on a host that no longer run ----
+// Collapsed under each host. Opening it asks the host's agent for the 100 newest; picking one
+// resumes it in swarmroom (claude --resume, codex resume, opencode -s, omp -r) in a terminal
+// that is that session's view, as a takeover is.
+interface OlderState { open: boolean; loading: boolean; at: number; entries: HistoryEntry[]; err: string; q: string }
+const older = new Map<string, OlderState>();
+const olderOf = (host: string) => {
+  let o = older.get(host);
+  if (!o) older.set(host, o = { open: false, loading: false, at: 0, entries: [], err: '', q: '' });
+  return o;
+};
+async function loadOlder(host: string) {
+  const o = olderOf(host);
+  o.loading = true; o.err = '';
+  renderSide();
+  try {
+    o.entries = (await api.history(host)).entries;
+    o.at = Date.now();
+  } catch (e) {
+    o.err = (e as Error).message;
+  }
+  o.loading = false;
+  renderSide();
+}
+function olderBlock(h: HostState) {
+  const o = olderOf(h.id);
+  // a session that runs again (resumed here or elsewhere) leaves the list
+  const listed = new Set(h.sessions.flatMap(s => [s.sessionId, s.conversation ?? '']));
+  const all = o.entries.filter(e => !listed.has(e.id));
+  const q = o.q.trim().toLowerCase();
+  const shown = q ? all.filter(e => (e.name + ' ' + e.cwd + ' ' + HARNESS[e.tool]).toLowerCase().includes(q)) : all;
+  const head = `<div class="older-h" data-act="older" data-host="${esc(h.id)}" title="Conversations on ${esc(h.name)} that no longer run: pick one to resume it here">
+    ${ic('chev', 'xs chev')}<span>Older sessions</span>${o.open && o.at ? `<small>${all.length}</small>` : ''}
+    ${o.open ? `<button class="iconbtn" data-act="olderrefresh" data-host="${esc(h.id)}" title="Look again">${o.loading ? '<span class="spinner"></span>' : ic('refresh', 'xs')}</button>` : ''}</div>`;
+  if (!o.open) return `<div class="older">${head}</div>`;
+  const body = o.err ? `<div class="none" title="${esc(o.err)}">Could not list them: ${esc(o.err)}</div>`
+    : !o.at ? `<div class="none"><span class="spinner"></span> Looking…</div>`
+    : `${all.length > 8 ? `<div class="older-q"><input class="olderq" data-host="${esc(h.id)}" placeholder="Filter by name, folder or tool" value="${esc(o.q)}" autocomplete="off" spellcheck="false"></div>` : ''}
+      ${shown.map(e => `<div class="item older-i ${e.folderGone ? 'dim' : ''}" data-act="olderpick" data-host="${esc(h.id)}" data-id="${esc(e.id)}" title="${esc(e.name)} · ${esc(e.cwd)}${e.folderGone ? ' (folder no longer exists)' : ''}">
+        <span class="toolmark">${logo(e.tool)}</span>
+        <div class="body"><div class="name"><span>${esc(e.name)}</span></div>
+        <div class="line2"><div class="meta">${ic('folder')}${esc(base(e.cwd))}${e.folderGone ? ' <span class="gone">gone</span>' : ''}<span>·</span><span>${ago(e.at)}</span></div></div></div></div>`).join('')
+      || `<div class="none">${q ? 'Nothing matches' : 'No older sessions'}</div>`}`;
+  return `<div class="older open">${head}${body}</div>`;
+}
+function olderMenu(btn: Element, host: string, id: string) {
+  const e = olderOf(host).entries.find(x => x.id === id);
+  if (!e) return;
+  const h = hostOf(host);
+  openPop(btn, `
+    <div class="older-info"><b>${esc(e.name)}</b><small>${esc(HARNESS[e.tool])} on ${esc(h?.name ?? host)} · last active ${ago(e.at)}</small><small class="path">${esc(e.cwd)}</small></div>
+    <div class="msep"></div>
+    ${e.folderGone ? `<div class="older-info"><small>Its folder no longer exists on ${esc(h?.name ?? host)}, so it cannot be resumed there.</small></div>`
+      : `<button class="mi" data-pact="resume">${ic('refresh')}Resume in swarmroom<small>${esc(resumeCmd(e))}</small></button>`}`, 'left', async b => {
+    closePop();
+    if (b.dataset.pact === 'resume') await resumeOlder(host, e);
+  });
+}
+const resumeCmd = (e: HistoryEntry) => ({ claude: 'claude --resume', codex: 'codex resume', opencode: 'opencode -s', omp: 'omp -r' } as Record<string, string>)[e.tool] ?? '';
+async function resumeOlder(host: string, e: HistoryEntry) {
+  toast(`Resuming ${esc(e.name)}…`);
+  try {
+    const r = await api.resumeHistory({ host, tool: e.tool, id: e.id, cwd: e.cwd, name: e.name });
+    heldHint.set(host + '|' + r.id, { term: r.term, at: Date.now() });
+    pending.set(host + '|' + r.id, Date.now());
+    const o = olderOf(host);
+    o.entries = o.entries.filter(x => x.id !== e.id);
+    if (isPhone()) document.body.classList.remove('drawer', 'athome');
+    switchTo(host + '|' + r.id);
+    toast(`${esc(e.name)} is running in swarmroom again`);
+    poll();
+  } catch (err) {
+    toast(`Could not resume ${esc(e.name)}: ${esc((err as Error).message)}`, 'err');
+  }
 }
 /** This computer under "Local", then the SSH hosts under "Hosts" (where you add one). */
 function hostGroups() {
@@ -446,6 +523,15 @@ function railHTML() {
 }
 function renderSide() {
   const side = $('#side')!;
+  const fq = document.activeElement instanceof HTMLInputElement && document.activeElement.classList.contains('olderq') ? { host: document.activeElement.dataset.host, at: document.activeElement.selectionStart } : null;
+  try { renderSideInner(side); } finally {
+    if (fq) {
+      const i = $<HTMLInputElement>(`#side .olderq[data-host="${CSS.escape(fq.host ?? '')}"]`);
+      if (i) { i.focus(); i.setSelectionRange(fq.at ?? i.value.length, fq.at ?? i.value.length); }
+    }
+  }
+}
+function renderSideInner(side: HTMLElement) {
   document.body.classList.toggle('sidecol', railed());
   if (railed()) {
     const st = $('.rlist', side)?.scrollTop ?? 0;
@@ -1697,9 +1783,15 @@ document.addEventListener('click', e => {
   if (Date.now() - lastDrag < 400) return; // the end of a scroll, not a tap
   if (findLeaf(lid)?.v.k === 'session' && tv && !rawKb.has(tv) && !tv.term.hasSelection()) compose(lid);
 }, true);
+document.addEventListener('input', e => {
+  const i = e.target as HTMLInputElement;
+  if (!i.classList?.contains('olderq')) return;
+  olderOf(i.dataset.host!).q = i.value;
+  renderSide();
+});
 document.addEventListener('click', async e => {
   const target = e.target as HTMLElement;
-  if (!target.closest('#pop') && !target.closest('[data-act="splitmenu"],[data-act="smenu"],[data-act="hmenu"]')) closePop();
+  if (!target.closest('#pop') && !target.closest('[data-act="splitmenu"],[data-act="smenu"],[data-act="hmenu"],[data-act="olderpick"]')) closePop();
   if (target.id === 'veil') return closeVeil();
   const pane = target.closest<HTMLElement>('.pane');
   if (pane && !target.closest('[data-act="close"]')) setFocus(pane.dataset.leaf!);
@@ -1707,7 +1799,7 @@ document.addEventListener('click', async e => {
   if (!t) return;
   const a = t.dataset.act!, id = t.dataset.id!, host = t.dataset.host!;
   if (t.tagName === 'A') e.preventDefault();
-  if (t.closest('#side') && !['drawer', 'togglehost', 'smenu', 'hmenu', 'theme'].includes(a)) document.body.classList.remove('drawer');
+  if (t.closest('#side') && !['drawer', 'togglehost', 'smenu', 'hmenu', 'theme', 'older', 'olderrefresh', 'olderpick'].includes(a)) document.body.classList.remove('drawer');
   switch (a) {
     case 'open': if (target.closest('[data-act="side"],[data-act="smenu"],[data-act="rcon"]')) return; showIn({ k: 'session', host, id }); break;
     case 'side': e.stopPropagation(); showIn({ k: 'session', host, id }, 'right'); break;
@@ -1715,6 +1807,15 @@ document.addEventListener('click', async e => {
     case 'rcon': e.stopPropagation(); void turnOnRC(host, id); break;
     case 'hmenu': e.stopPropagation(); hostMenu(t, id); break;
     case 'home': switchTo('home'); break;
+    case 'older': {
+      if (target.closest('[data-act="olderrefresh"]')) break;
+      const o = olderOf(t.dataset.host!);
+      o.open = !o.open;
+      if (o.open && !o.loading && Date.now() - o.at > 30000) void loadOlder(t.dataset.host!); else renderSide();
+      break;
+    }
+    case 'olderrefresh': e.stopPropagation(); void loadOlder(t.dataset.host!); break;
+    case 'olderpick': olderMenu(t, t.dataset.host!, t.dataset.id!); break;
     case 'sidecollapse': sideCollapsed = !sideCollapsed; ls.set('swarmroom.sidecollapsed', sideCollapsed ? '1' : '0'); hideTip(); renderSide(); break;
     case 'phonepane': focus = t.dataset.leaf!; renderAll(); break;
     case 'key': tvOf(t.dataset.leaf!)?.keys(KEYS.find(x => x[0] === t.dataset.k)![2]); break;
