@@ -49,6 +49,8 @@ export const api = {
   state: () => call<State>('GET', '/api/state'),
   newSession: (b: { host: string; harness?: string; cwd: string; name: string; model: string; permissionMode: string; remoteControl: boolean; prompt: string }) =>
     call<{ id: string; term?: string }>('POST', '/api/sessions', b),
+  history: (host: string) => call<{ entries: HistoryEntry[] }>('GET', '/api/history?host=' + encodeURIComponent(host)),
+  resumeHistory: (b: { host: string; tool: string; id: string; cwd: string; name: string }) => call<{ id: string; term: string }>('POST', '/api/history/resume', b),
   takeOver: (host: string, sessionId: string, force = false, rc = false) => call<{ id: string; term?: string }>('POST', '/api/sessions/takeover', { host, sessionId, force, rc }),
   remoteControl: (host: string, sessionId: string) => call('POST', '/api/sessions/rc', { host, sessionId }),
   action: (host: string, id: string, verb: 'stop' | 'respawn' | 'rm') => call('POST', '/api/sessions/action', { host, id, verb }),
@@ -62,3 +64,11 @@ export const api = {
   settings: (b: { remoteControlDefault?: boolean; padSendSubmits?: boolean }) => call('PUT', '/api/settings', b),
   update: (action: 'check' | 'install') => call<UpdateStatus>('POST', '/api/update', { action }),
 };
+
+/** A conversation a coding tool keeps on a host (older sessions in the sidebar). */
+export interface HistoryEntry {
+  tool: 'claude' | 'codex' | 'opencode' | 'omp';
+  id: string; name: string; cwd: string;
+  at: number; // last written, ms
+  folderGone?: boolean;
+}

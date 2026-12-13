@@ -219,6 +219,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sessions", s.newSession)
 	mux.HandleFunc("POST /api/sessions/action", s.sessionAction)
 	mux.HandleFunc("POST /api/sessions/takeover", s.takeOver)
+	mux.HandleFunc("GET /api/history", s.history)
+	mux.HandleFunc("POST /api/history/resume", s.resumeHistory)
 	mux.HandleFunc("POST /api/sessions/rc", s.remoteControl)
 	mux.HandleFunc("GET /api/fs/list", s.fsList)
 	mux.HandleFunc("POST /api/fs/op", s.fsOp)
@@ -332,6 +334,23 @@ type hostState struct {
 	AgentPending bool `json:"agentPending,omitempty"`
 }
 
+// heldNames names a harness session that has no title of its own (Codex keeps none where
+// swarmroom reads; it would show its folder's name) after the name its terminal was started
+// with, such as the title of an older session resumed from the sidebar.
+func heldNames(ss []claude.Session, terms []term.Info) []claude.Session {
+	for i := range ss {
+		if ss[i].Harness == "" || ss[i].Held == "" || ss[i].Name != filepath.Base(ss[i].Cwd) {
+			continue
+		}
+		for _, t := range terms {
+			if t.ID == ss[i].Held && t.Title != "" {
+				ss[i].Name = t.Title
+			}
+		}
+	}
+	return ss
+}
+
 // withHeld fills in which sessions run in a terminal of swarmroom's agent (m: pid -> terminal).
 func withHeld(in []claude.Session, m map[int]string) []claude.Session {
 	ss := append([]claude.Session{}, in...) // not nil: it must be [] in the JSON, not null
@@ -358,7 +377,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 			snap.Sessions = []claude.Session{}
 		}
 		if m := held[h.ID]; len(m) > 0 {
-			snap.Sessions = withHeld(snap.Sessions, m)
+			snap.Sessions = heldNames(withHeld(snap.Sessions, m), aterms)
 		}
 		_, toolsKnown := s.tools[h.ID]
 		auth := h.Auth()
