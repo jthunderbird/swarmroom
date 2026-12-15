@@ -6,6 +6,7 @@ import { logo } from './logos';
 import { FileBrowser } from './files';
 import { folderPicker } from './folderpick';
 import { BrowserView } from './browser';
+import { canDictate, Dictation, errorText, glue } from './voice';
 import { api, type HistoryEntry, type HostState, type Session, type State, type TermInfo } from './api';
 import { TermView, setAppKeys, lastDrag } from './termview';
 import { THEMES, type Kind, type Theme, applyTheme, byId, defaultFor } from './themes';
@@ -977,8 +978,10 @@ function headHTML(l: Leaf) {
     ? `<span class="ptab on" title="${esc(tabTitleText(t.v))}">${viewTitle(t.v, l)}<button class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</button></span>`
     : `<button class="ptab" data-act="tab" data-leaf="${l.id}" data-i="${i}" title="${esc(tabTitleText(t.v))}">${tabLabel(t.v)}<span class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</span></button>`).join('')}</div>
     <button class="iconbtn tabmore" data-act="tabmore" data-leaf="${l.id}" title="All tabs in this pane" hidden>${ic('chev', 'sm')}</button>`;
+  const mic = canDictate() && (l.v.k === 'session' || l.v.k === 'term')
+    ? `<button class="iconbtn" data-act="voice" data-leaf="${l.id}" title="Dictate a ${l.v.k === 'session' ? 'prompt' : 'command'}: speak, then Send">${ic('mic', 'sm')}</button><span class="asep"></span>` : '';
   return `${title}
-    <div class="acts">
+    <div class="acts">${mic}
       <button class="iconbtn" data-act="split" data-dir="row" data-leaf="${l.id}" title="Split this pane right (Ctrl+\\)">${ic('right', 'sm')}</button>
       <button class="iconbtn" data-act="split" data-dir="col" data-leaf="${l.id}" title="Split this pane down (Ctrl+Shift+\\)">${ic('down', 'sm')}</button>
       <button class="iconbtn" data-act="split" data-dir="tab" data-leaf="${l.id}" title="New tab in this pane">${ic('tab', 'sm')}</button>
@@ -1001,6 +1004,7 @@ function barHTML(l: Leaf) {
   const draft = ls.get(draftKey(l.v)) ?? '';
   return `<div class="keyrow">${KEYS.map(([k, t]) => `<button data-act="key" data-k="${k}" data-leaf="${l.id}">${t}</button>`).join('')}</div>
     <div class="cbar"><button class="cmsg${draft ? ' draft' : ''}" data-act="compose" data-leaf="${l.id}">${esc(draft ? draft.split('\n')[0] : l.v.k === 'session' ? `Message ${who}…` : 'Type a command…')}</button>
+    ${canDictate() ? `<button class="iconbtn" data-act="voice" data-leaf="${l.id}" title="Dictate">${ic('mic', 'sm')}</button>` : ''}
     <button class="iconbtn" data-act="rawkb" data-leaf="${l.id}" title="Type straight into the terminal">${ic('keyboard', 'sm')}</button></div>`;
 }
 const draftKey = (v: View) => 'swarmroom.draft.' + (v.k === 'session' ? v.host + '|' + v.id : v.k === 'term' ? v.id : '');
@@ -1017,7 +1021,9 @@ function syncBar(sec: HTMLElement, l: Leaf) {
 }
 const rawKb = new WeakSet<TermView>();
 const tvOf = (lid: string) => { const l = findLeaf(lid); return l ? bodies.get(l.tid)?.tv : undefined; };
-function compose(lid: string) {
+const VOICE_LANGS: [string, string][] = [['', 'Same as the browser'], ['en-US', 'English (US)'], ['en-GB', 'English (UK)'], ['en-AU', 'English (Australia)'], ['es-ES', 'Spanish (Spain)'], ['es-MX', 'Spanish (Mexico)'], ['fr-FR', 'French'], ['de-DE', 'German'], ['it-IT', 'Italian'], ['pt-BR', 'Portuguese (Brazil)'], ['nl-NL', 'Dutch'], ['pl-PL', 'Polish'], ['ja-JP', 'Japanese'], ['ko-KR', 'Korean'], ['zh-CN', 'Chinese (Mandarin)'], ['hi-IN', 'Hindi']];
+const voiceLang = () => ls.get('swarmroom.voicelang') ?? '';
+function compose(lid: string, voice = false) {
   const l = findLeaf(lid);
   if (!l || (l.v.k !== 'session' && l.v.k !== 'term')) return;
   const v = l.v;
@@ -1026,28 +1032,98 @@ function compose(lid: string) {
   const name = v.k === 'session' ? findSession(v.host, v.id)?.name ?? 'session' : 'terminal';
   const dk = draftKey(v);
   const d = document.createElement('div');
-  d.className = 'composer';
+  d.className = 'composer' + (isPhone() ? '' : ' float');
   // Autocorrect: a phone keyboard turns "ls" into "Is". Off for terminals, on for prompts (prose),
   // and switchable per kind with the Aa button; the choice is remembered on this device.
   const acKey = 'swarmroom.autocorrect.' + v.k;
   let ac = (ls.get(acKey) ?? (v.k === 'session' ? '1' : '0')) === '1';
   d.innerHTML = `<div class="chead"><b>${esc(v.k === 'session' ? 'Message ' + name : 'Command')}</b><span class="sp"></span>
-    <button class="btn ghost acbtn" data-c="ac" title="Autocorrect and capitals from the phone keyboard"></button>
+    ${isPhone() ? '<button class="btn ghost acbtn" data-c="ac" title="Autocorrect and capitals from the phone keyboard"></button>' : ''}
+    ${canDictate() ? `<button class="btn ghost micbtn" data-c="mic" title="Dictate">${ic('mic', 'sm')}<span></span></button>` : ''}
     <button class="btn ghost" data-c="cancel">Cancel</button><button class="btn primary" data-c="send">${ic('send', 'sm')} Send</button></div>
-    <textarea placeholder="${v.k === 'session' ? 'Return makes a new line. Send runs the prompt.' : 'Send runs the command.'}"></textarea>`;
+    <textarea placeholder="${v.k === 'session' ? 'Return makes a new line. Send runs the prompt.' : 'Send runs the command.'}${isPhone() ? '' : ' Ctrl+Enter sends, Esc cancels.'}"></textarea>
+    <div class="vstate" hidden></div>`;
   document.body.append(d);
+  if (!isPhone()) {
+    // on a desktop it floats over the bottom of its pane
+    const r = $(`.pane[data-leaf="${CSS.escape(lid)}"]`)?.getBoundingClientRect();
+    if (r) {
+      const w = Math.min(Math.max(r.width - 24, 320), 760);
+      Object.assign(d.style, { left: Math.max(8, r.left + (r.width - w) / 2) + 'px', width: w + 'px', top: 'auto', bottom: Math.max(8, innerHeight - r.bottom + 12) + 'px' });
+    }
+  }
   const ta = $<HTMLTextAreaElement>('textarea', d)!;
   const setAc = () => {
     for (const [k, on, off] of [['autocorrect', 'on', 'off'], ['autocapitalize', 'sentences', 'off'], ['autocomplete', 'on', 'off']]) ta.setAttribute(k, ac ? on : off);
     ta.spellcheck = ac;
-    $('.acbtn', d)!.innerHTML = ac ? 'Autocorrect on' : 'Autocorrect off';
-    $('.acbtn', d)!.classList.toggle('off', !ac);
+    const b = $('.acbtn', d);
+    if (b) { b.innerHTML = ac ? 'Autocorrect on' : 'Autocorrect off'; b.classList.toggle('off', !ac); }
   };
   setAc();
   ta.value = ls.get(dk) ?? '';
-  ta.focus();
   ta.addEventListener('input', () => ls.set(dk, ta.value));
-  const close = () => { d.remove(); refreshPanes(); };
+
+  // ---- dictation: words go in where the caret was, as they are heard ----
+  let dict: Dictation | null = null;
+  let anchor = { before: '', after: '' };
+  let since = 0, tick = 0;
+  const micBtn = $<HTMLElement>('.micbtn', d), vstate = $<HTMLElement>('.vstate', d)!;
+  const paintMic = () => {
+    const on = !!dict?.listening;
+    d.classList.toggle('listening', on);
+    if (!micBtn) return;
+    const secs = Math.floor((Date.now() - since) / 1000);
+    // a phone's header is narrow: the time shows in the status line instead
+    const clock = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    $('span', micBtn)!.textContent = on ? (isPhone() ? ' Stop' : ` ${clock} Stop`) : '';
+    if (on && isPhone() && !vstate.hidden) vstate.dataset.clock = clock;
+    micBtn.title = on ? 'Stop dictating (the text stays, to edit or send)' : 'Dictate';
+  };
+  const startVoice = () => {
+    if (dict?.listening) return;
+    const at = ta.selectionStart ?? ta.value.length;
+    anchor = { before: ta.value.slice(0, at), after: ta.value.slice(ta.selectionEnd ?? at) };
+    dict = new Dictation(voiceLang());
+    dict.onText = (fin, interim) => {
+      const said = glue(fin, interim);
+      ta.value = glue(anchor.before, said) + (anchor.after ? (said ? ' ' : '') + anchor.after.replace(/^\s+/, '') : '');
+      ta.scrollTop = ta.scrollHeight;
+      if (!interim) ls.set(dk, ta.value);
+      vstate.hidden = false;
+      vstate.textContent = interim ? 'Listening… ' + interim : 'Listening…';
+    };
+    dict.onState = on => {
+      clearInterval(tick);
+      if (on) { since = Date.now(); tick = window.setInterval(paintMic, 500); vstate.hidden = false; vstate.textContent = 'Listening…'; }
+      else { vstate.hidden = true; ls.set(dk, ta.value); }
+      paintMic();
+    };
+    dict.onError = (k, detail) => { vstate.hidden = true; toast(errorText[k] + (k === 'other' && detail ? ` (${esc(detail)})` : ''), 'err'); paintMic(); };
+    dict.start();
+  };
+  const stopVoice = async () => { if (dict?.listening) await dict.stop(); paintMic(); };
+  if (voice) startVoice();
+  // a phone dictating keeps its keyboard down (it would cover the text); a desktop types along
+  if (!voice || !isPhone()) ta.focus();
+  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && d.isConnected) { e.preventDefault(); close(); } };
+  document.addEventListener('keydown', onKey);
+
+  const close = () => { document.removeEventListener('keydown', onKey); dict?.abort(); clearInterval(tick); d.remove(); refreshPanes(); };
+  const send = async () => {
+    if (dict?.listening) {
+      const b = $<HTMLButtonElement>('[data-c="send"]', d)!;
+      b.disabled = true; b.innerHTML = '<span class="spinner"></span> Sending';
+      await stopVoice(); // the last words arrive just after the stop
+    }
+    const text = ta.value.replace(/\s+$/, '');
+    if (!text) return close();
+    tv.submit(text);
+    try { localStorage.removeItem(dk); } catch { /* private mode */ }
+    close();
+  };
+  ta.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void send(); }
+  });
   d.addEventListener('click', e => {
     const c = (e.target as HTMLElement).closest<HTMLElement>('[data-c]')?.dataset.c;
     if (c === 'ac') {
@@ -1058,14 +1134,9 @@ function compose(lid: string) {
       ta.blur();
       ta.focus();
     }
+    if (c === 'mic') { if (dict?.listening) void stopVoice(); else startVoice(); }
     if (c === 'cancel') close();
-    if (c === 'send') {
-      const text = ta.value.replace(/\s+$/, '');
-      if (!text) return close();
-      tv.submit(text);
-      try { localStorage.removeItem(dk); } catch { /* private mode */ }
-      close();
-    }
+    if (c === 'send') void send();
   });
 }
 function paneEl(l: Leaf): HTMLElement {
@@ -1612,11 +1683,15 @@ function settings() {
     <div class="toggle"><div class="t"><b>${ic('download', 'sm')} Updates</b><small id="stUpdLine">${updateLine()}</small></div>${S?.update?.enabled ? (S.update.ready ? `<button class="btn primary" id="stUpd">Restart to update</button>` : `<button class="btn ghost" id="stUpdCheck">Check now</button>`) : ''}</div>
     <div class="toggle"><div class="t"><b>${ic('laptop', 'sm')} Layout on this device</b><small>Automatic: the phone layout (one pane at a time, a text box for prompts) on a window 767 px wide or less.</small></div>
       <div class="seg" id="stView">${(['auto', 'phone', 'desktop'] as ViewMode[]).map(m => `<button data-vm="${m}" class="${viewMode === m ? 'on' : ''}">${m === 'auto' ? 'Automatic' : m === 'phone' ? 'Phone' : 'Desktop'}</button>`).join('')}</div></div>
+    ${canDictate() ? `<div class="toggle"><div class="t"><b>${ic('mic', 'sm')} Dictation language</b><small>For the microphone button on this device. The browser turns speech into text with its own speech service (Google in Chrome, Microsoft in Edge, Apple in Safari).</small></div>
+      <select id="stVoice">${VOICE_LANGS.map(([c, n]) => `<option value="${c}"${voiceLang() === c ? ' selected' : ''}>${n}</option>`).join('')}</select></div>` : ''}
     <div class="toggle"><div class="t"><b>${ic('rc', 'sm')} Remote Control for new sessions</b><small>Default on. Each new session can still opt out.</small></div><button class="sw ${rc ? 'on' : ''}" id="stRc"></button></div>
     <div class="toggle"><div class="t"><b>${ic('hive', 'sm')} Hivewire</b><small>${S?.hivewire.running ? 'Built in and running.' : esc(S?.hivewire.error || 'Not running.')}</small></div></div>
     <div class="toggle"><div class="t"><b>${ic('pad', 'sm')} Promptpad</b><small>${S?.pad.version ? 'Built in, version ' + esc(S.pad.version) + '. Follows the swarmroom theme.' : esc(S?.pad.error || 'Downloading…')}</small></div></div>
     <div class="toggle"><div class="t"><b>${ic('send', 'sm')} Copy to session runs the prompt</b><small>Default off: the prompt waits in the session until you press Enter. On: it is sent at once.</small></div><button class="sw ${S?.settings.padSendSubmits ? 'on' : ''}" id="stSend"></button></div>
   </div><footer><button class="btn primary" data-close>Done</button></footer></div>`);
+  const sv = $<HTMLSelectElement>('#stVoice');
+  if (sv) sv.onchange = () => ls.set('swarmroom.voicelang', sv.value);
   $('#stView')!.onclick = e => {
     const m = (e.target as HTMLElement).closest<HTMLElement>('[data-vm]')?.dataset.vm as ViewMode | undefined;
     if (!m) return;
@@ -1807,6 +1882,7 @@ document.addEventListener('click', async e => {
     case 'rcon': e.stopPropagation(); void turnOnRC(host, id); break;
     case 'hmenu': e.stopPropagation(); hostMenu(t, id); break;
     case 'home': switchTo('home'); break;
+    case 'voice': if (!document.querySelector('.composer')) compose(t.dataset.leaf!, true); break;
     case 'older': {
       if (target.closest('[data-act="olderrefresh"]')) break;
       const o = olderOf(t.dataset.host!);
