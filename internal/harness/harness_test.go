@@ -193,3 +193,55 @@ func TestOpenCodeV2(t *testing.T) {
 		}
 	}
 }
+
+// omp writes each message once it is complete: the last one says whether a turn is running.
+func TestOmpTurn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh")
+	}
+	a := strings.Index(Script, "tail -c 131072")
+	a = strings.Index(Script[a:], "awk '") + a + 5
+	b := strings.Index(Script[a:], "')") + a
+	prog := Script[a:b]
+	run := func(lines ...string) string {
+		c := exec.Command("awk", prog)
+		c.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
+		out, err := c.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	msg := func(role, stop string) string {
+		x := ""
+		if stop != "" {
+			x = `,"stopReason":"` + stop + `"`
+		}
+		return `{"type":"message","id":"a","parentId":"b","timestamp":"2026-08-13T03:40:07.689Z","message":{"role":"` + role + `","content":[{"type":"text","text":"a \"role\":\"user\" quoted"}]` + x + `}}`
+	}
+	exec_ := `{"type":"custom","customType":"tool_execution_start","data":{}}`
+	head := `{"type":"session","version":3,"id":"x","cwd":"/x"}`
+	for _, c := range []struct {
+		name  string
+		lines []string
+		want  string
+	}{
+		{"no messages yet", []string{head}, ""},
+		{"prompt sent", []string{head, msg("user", "")}, "1"},
+		{"running a tool", []string{head, msg("user", ""), msg("assistant", "toolUse"), exec_}, "1"},
+		{"tool done, model thinking", []string{msg("assistant", "toolUse"), msg("toolResult", "")}, "1"},
+		{"answered", []string{msg("toolResult", ""), msg("assistant", "stop"), `{"type":"custom","customType":"session_exit"}`}, "0"},
+		{"interrupted", []string{msg("user", ""), msg("assistant", "aborted")}, "0"},
+		{"failed", []string{msg("user", ""), msg("assistant", "error")}, "0"},
+	} {
+		if got := run(c.lines...); got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		}
+	}
+	// a running turn is working however long ago the file changed
+	out := "@@NOW@@\n9000\n@@PROCS@@\n13 10 1500 omp\t/x\t/usr/local/bin/omp\tomp\n@@OMP@@\n" +
+		"1600\t/h/.omp/agent/sessions/-x/2026-12-01T22-31-58-343Z_01a233bc-7487-7000-a63e-e67dee990fe1.jsonl\t\"cwd\":\"/x\"\t\"title\":\"Fix it\"\t1\n@@END@@\n"
+	if r := parse("h", []byte(out), false, Result{}, 0); len(r.Sessions) != 1 || r.Sessions[0].UI != "working" {
+		t.Fatalf("got %+v", r.Sessions)
+	}
+}
