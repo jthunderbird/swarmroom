@@ -144,9 +144,19 @@ END { w = ""; for (k in p) if (w == "" || p[k] < w) w = p[k]; printf "%d %s", o,
 esac
 case "$seen" in *" omp "*)
   echo "@@OMP@@"
+  n=0
   for f in $(ls -t "$HOME"/.omp/agent/sessions/*/*.jsonl 2>/dev/null | head -n 40); do
+    n=$((n + 1)); t=""
     h=$(head -c 8000 "$f" | head -n 2)
-    printf '%s\t%s\t%s\t%s\n' "$(stat -c %Y "$f" 2>/dev/null)" "$f" "$(printf '%s' "$h" | grep -o '"cwd":"[^"]*"' | head -n 1)" "$(printf '%s' "$h" | grep -o '"title":"[^"]*"' | head -n 1)"
+    # the newest ones: is a turn running. omp writes a message only once it is complete, so the
+    # last one tells: a prompt, a tool result or a tool call means more is coming
+    [ $n -le 12 ] && t=$(tail -c 131072 "$f" 2>/dev/null | awk '
+/^\{"type":"message"/ { r = ""; s = ""
+  if (match($0, /"role":"[A-Za-z]*"/)) r = substr($0, RSTART + 8, RLENGTH - 9)
+  if (match($0, /"stopReason":"[A-Za-z]*"/)) s = substr($0, RSTART + 14, RLENGTH - 15)
+  o = (r == "user" || r == "toolResult" || r == "developer" || (r == "assistant" && s == "toolUse")) ? 1 : 0; k = 1 }
+END { if (k) printf "%d", o }')
+    printf '%s\t%s\t%s\t%s\t%s\n' "$(stat -c %Y "$f" 2>/dev/null)" "$f" "$(printf '%s' "$h" | grep -o '"cwd":"[^"]*"' | head -n 1)" "$(printf '%s' "$h" | grep -o '"title":"[^"]*"' | head -n 1)" "$t"
   done ;;
 esac
 case "$seen" in *" opencode "*)
@@ -179,7 +189,7 @@ type proc struct {
 type stored struct {
 	id, cwd, title string
 	created, mtime int64 // unix seconds
-	// Codex: a turn is running, and since when (unix seconds) a command has waited for the
+	// Codex and omp: a turn is running. Codex: since when (unix seconds) a command has waited for the
 	// user's approval (0: none). Codex writes a command asking for more permission than the
 	// sandbox gives (sandbox_permissions "require_escalated") to its rollout before it asks,
 	// and the command's output only after the answer.
@@ -342,6 +352,7 @@ func parse(host string, out []byte, listedOC bool, prev Result, now int64) Resul
 			continue
 		}
 		s := stored{cwd: jsonField(f[2]), title: jsonField(f[3]), mtime: atoi(f[0])}
+		s.turn = len(f) > 4 && f[4] == "1"
 		s.id, s.created = ompFile(f[1])
 		if s.id != "" {
 			stores["omp"] = append(stores["omp"], s)
