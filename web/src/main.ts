@@ -1864,12 +1864,20 @@ document.addEventListener('input', e => {
   olderOf(i.dataset.host!).q = i.value;
   renderSide();
 });
+// A press in a pane makes it the focused one. On the press, not the click: a terminal that redraws
+// the row under the pointer between press and release (a harness's spinner or status line, its
+// answer to a mouse report, a resize) leaves the browser no element to send the click to.
+document.addEventListener('pointerdown', e => {
+  const target = e.target as HTMLElement;
+  const pane = target.closest<HTMLElement>('.pane');
+  if (pane?.dataset.leaf && !target.closest('[data-act="close"]')) setFocus(pane.dataset.leaf);
+}, true);
 document.addEventListener('click', async e => {
   const target = e.target as HTMLElement;
   if (!target.closest('#pop') && !target.closest('[data-act="splitmenu"],[data-act="smenu"],[data-act="hmenu"],[data-act="olderpick"]')) closePop();
   if (target.id === 'veil') return closeVeil();
   const pane = target.closest<HTMLElement>('.pane');
-  if (pane && !target.closest('[data-act="close"]')) setFocus(pane.dataset.leaf!);
+  if (pane && !target.closest('[data-act="close"]')) setFocus(pane.dataset.leaf!); // a keyboard or scripted click
   const t = target.closest<HTMLElement>('[data-act]');
   if (!t) return;
   const a = t.dataset.act!, id = t.dataset.id!, host = t.dataset.host!;
