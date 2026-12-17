@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -222,6 +223,9 @@ func TestCodexTurnScript(t *testing.T) {
 		if got := run(c.lines...); got != c.want {
 			t.Errorf("%s: got %q want %q", c.name, got, c.want)
 		}
+		if got := codexTurnOf([]byte(strings.Join(c.lines, "\n") + "\n")); got != c.want {
+			t.Errorf("%s (Go): got %q want %q", c.name, got, c.want)
+		}
 	}
 }
 
@@ -301,11 +305,62 @@ func TestOmpTurn(t *testing.T) {
 		if got := run(c.lines...); got != c.want {
 			t.Errorf("%s: got %q want %q", c.name, got, c.want)
 		}
+		if got := ompTurnOf([]byte(strings.Join(c.lines, "\n") + "\n")); got != c.want {
+			t.Errorf("%s (Go): got %q want %q", c.name, got, c.want)
+		}
 	}
 	// a running turn is working however long ago the file changed
 	out := "@@NOW@@\n9000\n@@PROCS@@\n13 10 1500 omp\t/x\t/usr/local/bin/omp\tomp\n@@OMP@@\n" +
 		"1600\t/h/.omp/agent/sessions/-x/2026-12-01T22-31-58-343Z_01a233bc-7487-7000-a63e-e67dee990fe1.jsonl\t\"cwd\":\"/x\"\t\"title\":\"Fix it\"\t1\n@@END@@\n"
 	if r := parse("h", []byte(out), false, Result{}, 0); len(r.Sessions) != 1 || r.Sessions[0].UI != "working" {
 		t.Fatalf("got %+v", r.Sessions)
+	}
+}
+
+// The Go sections print what Script prints for the same files (Script's loops, run with sh).
+func TestSectionsMatchScript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh")
+	}
+	home := t.TempDir()
+	w := func(rel, body string, age time.Duration) {
+		p := filepath.Join(home, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(body), 0o644)
+		at := time.Now().Add(-age)
+		os.Chtimes(p, at, at)
+	}
+	w(".codex/sessions/2026/12/01/rollout-2026-12-01T20-00-00-11111111-1111-1111-1111-111111111111.jsonl",
+		`{"type":"session_meta","payload":{"id":"x","cwd":"C:\\Users\\u\\p"}}`+"\n"+`{"timestamp":"2026-12-04T05:00:00.000Z","type":"event_msg","payload":{"type":"task_started"}}`+"\n", time.Minute)
+	w(".codex/sessions/2026/12/02/rollout-2026-12-02T20-00-00-22222222-1111-1111-1111-111111111111.jsonl",
+		`{"type":"session_meta","payload":{"id":"y","cwd":"/w"}}`+"\n", time.Hour)
+	w(".omp/agent/sessions/-x/2026-12-01T22-31-58-343Z_01a233bc-7487-7000-a63e-e67dee990fe1.jsonl",
+		`{"type":"title","v":1,"title":"Fix it"}`+"\n"+`{"type":"session","version":3,"id":"01a2","cwd":"/x"}`+"\n"+`{"type":"message","id":"1","message":{"role":"user","content":"go"}}`+"\n", time.Minute)
+	// Script's own loops, cut out of it and run with HOME pointing at the fixture
+	cut := func(from, to string) string {
+		a := strings.Index(Script, from)
+		b := strings.Index(Script[a:], to) + a
+		return Script[a:b]
+	}
+	sh := func(script string) string {
+		c := exec.Command("sh", "-c", script)
+		c.Env = append(os.Environ(), "HOME="+home)
+		out, err := c.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	codex := sh(cut(`  echo "@@CODEX@@"`, "  done ;;") + "  done")
+	omp := sh(cut(`  echo "@@OMP@@"`, "  done ;;") + "  done")
+	if got := string(codexSection(home)); got != codex {
+		t.Errorf("codex:\n%q\nscript:\n%q", got, codex)
+	}
+	if got := string(ompSection(home)); got != omp {
+		t.Errorf("omp:\n%q\nscript:\n%q", got, omp)
+	}
+	r := parse("h", []byte("@@NOW@@\n1\n@@PROCS@@\n"+procLine(proc{pid: 5, ppid: 1, start: 0, harness: "codex", cwd: `C:\Users\U\p`, exe: `C:\c\codex.exe`, args: []string{"codex"}})+codex+"@@END@@\n"), false, Result{}, 1)
+	if len(r.Sessions) != 1 || r.Sessions[0].Conversation != "11111111-1111-1111-1111-111111111111" || r.Sessions[0].UI != "working" {
+		t.Fatalf("a Windows folder matches whatever its case: %+v", r.Sessions)
 	}
 }

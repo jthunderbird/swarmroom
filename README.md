@@ -136,7 +136,7 @@ swarmroom has **no login of its own**. Anyone who can reach the port can use it,
 | omp | `omp` | `~/.omp/agent` | `PI_CODING_AGENT_DIR` |
 | Antigravity | `agy` | `~/.gemini/antigravity-cli` | |
 
-On Windows these are under your user folder (`%USERPROFILE%`). Programs are found on the PATH, then in the usual install folders (`~/.local/bin`, npm's global folder, Homebrew). On Windows itself, running Codex, OpenCode and omp sessions are not listed (finding them reads Linux `/proc`), though new ones can be started.
+On Windows these are under your user folder (`%USERPROFILE%`). Programs are found on the PATH, then in the usual install folders (`~/.local/bin`, npm's global folder, Homebrew). On Windows itself, running sessions are found from the process list (each one's folder and command line), the same as `/proc` gives them on Linux.
 
 ## What swarmroom keeps
 

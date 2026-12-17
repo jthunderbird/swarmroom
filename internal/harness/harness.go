@@ -464,7 +464,7 @@ func match(p proc, store []stored, taken map[string]bool) stored {
 	var best stored
 	cont := p.harness == "agy" && (slices.Contains(p.args, "-c") || slices.Contains(p.args, "--continue"))
 	for _, s := range store {
-		if s.cwd != p.cwd || taken[p.harness+s.id] {
+		if !samePath(s.cwd, p.cwd) || taken[p.harness+s.id] {
 			continue
 		}
 		if s.mtime < p.start-2 && !cont {
@@ -594,7 +594,22 @@ func jsonField(s string) string {
 	if !ok {
 		return ""
 	}
-	return strings.TrimSuffix(v, `"`)
+	v = strings.TrimSuffix(v, `"`)
+	if u, err := strconv.Unquote(`"` + v + `"`); err == nil { // C:\\Users in JSON is C:\Users
+		return u
+	}
+	return v
+}
+
+// samePath compares folders; Windows ones without regard to case or a trailing separator.
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if len(a) > 2 && a[1] == ':' && len(b) > 2 && b[1] == ':' {
+		return strings.EqualFold(strings.TrimRight(a, `\/`), strings.TrimRight(b, `\/`))
+	}
+	return false
 }
 
 func atoi(s string) int64 { n, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64); return n }
