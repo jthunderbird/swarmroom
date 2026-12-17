@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"reflect"
@@ -9,6 +10,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jthunderbird/swarmroom/internal/agy"
+	"github.com/jthunderbird/swarmroom/internal/agy/agytest"
+	"github.com/jthunderbird/swarmroom/internal/claude"
 )
 
 func TestParseMatchesSessions(t *testing.T) {
@@ -57,16 +62,16 @@ func TestArgs(t *testing.T) {
 	c, _ := Get("codex")
 	o, _ := Get("opencode")
 	m, _ := Get("omp")
-	if a, _ := c.StartArgs("gpt-5", "hi"); !reflect.DeepEqual(a, []string{"--model", "gpt-5", "--", "hi"}) {
+	if a, _ := c.StartArgs(claude.NewSession{Model: "gpt-5", Prompt: "hi"}); !reflect.DeepEqual(a, []string{"--model", "gpt-5", "--", "hi"}) {
 		t.Fatal(a)
 	}
-	if a, _ := o.StartArgs("", "hi"); !reflect.DeepEqual(a, []string{"--prompt", "hi"}) {
+	if a, _ := o.StartArgs(claude.NewSession{Model: "", Prompt: "hi"}); !reflect.DeepEqual(a, []string{"--prompt", "hi"}) {
 		t.Fatal(a)
 	}
-	if a, _ := m.StartArgs("opus", ""); !reflect.DeepEqual(a, []string{"--model=opus"}) {
+	if a, _ := m.StartArgs(claude.NewSession{Model: "opus", Prompt: ""}); !reflect.DeepEqual(a, []string{"--model=opus"}) {
 		t.Fatal(a)
 	}
-	if _, err := m.StartArgs("x; rm", ""); err == nil {
+	if _, err := m.StartArgs(claude.NewSession{Model: "x; rm", Prompt: ""}); err == nil {
 		t.Fatal("unsafe model accepted")
 	}
 	if a := c.ResumeArgs("u-1"); !reflect.DeepEqual(a, []string{"resume", "u-1"}) {
@@ -78,6 +83,65 @@ func TestArgs(t *testing.T) {
 	if a := m.ResumeArgs(""); a != nil {
 		t.Fatal(a)
 	}
+	g, _ := Get("agy")
+	if a, _ := g.StartArgs(claude.NewSession{Model: "gemini-3.5-pro", PermissionMode: "plan", RemoteControl: true, Prompt: "hi there"}); !reflect.DeepEqual(a, []string{"--model", "gemini-3.5-pro", "--mode", "plan", "--remote-control", "-i", "hi there"}) {
+		t.Fatal(a)
+	}
+	if _, err := g.StartArgs(claude.NewSession{PermissionMode: "bypassPermissions"}); err == nil {
+		t.Fatal("a Claude Code mode is not an agy mode")
+	}
+	if a, _ := c.StartArgs(claude.NewSession{PermissionMode: "plan", RemoteControl: true}); len(a) != 0 {
+		t.Fatalf("only agy takes a mode and Remote Control: %v", a)
+	}
+	if a := g.ResumeArgs("2f6c0e7e-1111-4222-8333-444455556666"); !reflect.DeepEqual(a, []string{"--resume", "2f6c0e7e-1111-4222-8333-444455556666"}) {
+		t.Fatal(a)
+	}
+}
+
+// agy: its conversations come from Gather's AGY section.
+func TestParseAgy(t *testing.T) {
+	out := "@@NOW@@\n5000\n@@PROCS@@\n" +
+		"41 1 4000 agy\t/p\t/h/.local/bin/agy\tagy\n" + // new in /p: the conversation written since it started
+		"42 1 4000 agy\t/q\t/h/.local/bin/agy\tagy\x1f--resume\x1fold\n" + // resumed by id
+		"43 1 4000 agy\t/r\t/h/.local/bin/agy\tagy\x1f-c\x1f--remote-control\n" + // continues the newest in /r, from before it started
+		"@@AGY@@\n" +
+		"4990\tnew\t/p\tAdd tests\t1\n" +
+		"3000\tpast\t/p\tOlder in p\t0\n" +
+		"3500\told\t/q\tFix login\t0\n" +
+		"3600\tlast\t/r\tLast in r\t0\n" +
+		"@@END@@\n"
+	r := parse("h", []byte(out), false, Result{}, 0)
+	got := map[string]string{}
+	for _, s := range r.Sessions {
+		got[s.ID] = s.Conversation + "|" + s.Name + "|" + s.UI + "|" + s.Harness
+	}
+	want := map[string]string{
+		"agy.41": "new|Add tests|working|agy", // running turn, however old the row
+		"agy.42": "old|Fix login|idle|agy",
+		"agy.43": "last|Last in r|idle|agy",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v\nwant %v", got, want)
+	}
+	for _, s := range r.Sessions {
+		if s.RC != (s.ID == "agy.43") {
+			t.Errorf("%s: rc %v", s.ID, s.RC)
+		}
+	}
+}
+
+// Gather adds the AGY section from agy's database.
+func TestAgySection(t *testing.T) {
+	now := time.Now()
+	agytest.Fixture(t,
+		agy.Conv{ID: "c1", Title: "Tab\there", Workspaces: []string{"/p", "/q"}, Modified: now, Status: "CASCADE_RUN_STATUS_RUNNING"},
+		agy.Conv{ID: "s1", Title: "sub", Workspaces: []string{"/p"}, Modified: now, Parent: "c1", Depth: 1},
+	)
+	got := string(agySection(context.Background()))
+	want := fmt.Sprintf("@@AGY@@\n%d\tc1\t/p\tTab here\t1\n%d\tc1\t/q\tTab here\t1\n", now.Unix(), now.Unix())
+	if got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
 }
 
 // SR_LIVE=1 go test -run Live -v ./internal/harness lists what runs on this computer.
@@ -86,7 +150,7 @@ func TestLiveProbe(t *testing.T) {
 		t.Skip("set SR_LIVE=1")
 	}
 	t0 := time.Now()
-	r := Probe(context.Background(), "local", true, nil, true, Result{})
+	r := Probe(context.Background(), "local", true, nil, nil, true, Result{})
 	t.Logf("took %s, unmatched=%v", time.Since(t0), r.Unmatched)
 	for _, s := range r.Sessions {
 		t.Logf("%+v", s)

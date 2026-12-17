@@ -323,7 +323,7 @@ function toast(msg: string, kind: 'ok' | 'err' = 'ok', action?: { label: string;
 const errMsg = (e: unknown) => esc((e as Error)?.message ?? e);
 
 // ================= sidebar =================
-const HARNESS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', omp: 'omp' };
+const HARNESS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', omp: 'omp', agy: 'Antigravity' };
 const agentName = (s?: Session | null) => HARNESS[s?.harness ?? 'claude'];
 function rcState(s: Session) { return !s.rc ? (s.running ? 'off' : 'off') : 'live'; }
 // promptpad (in a frame of this page) shows these marks in its Copy to session list
@@ -335,7 +335,7 @@ function rcPill(s: Session) {
   // session has it on, and the "off" hint only for tools that can have it.
   if (s.harness && !s.rc) return '';
   const st = rcState(s);
-  const tip = st === 'live'
+  const tip = s.harness === 'agy' ? 'Remote Control on: reachable from Antigravity on the web and in its app.' : st === 'live'
     ? 'Remote Control connected: reachable from claude.ai and the Claude app.'
     : 'Remote Control off. New sessions start with it on (Settings); in a running session type /remote-control.';
   const on = st === 'off' && !s.harness && s.ui !== 'offline' && s.ui !== 'loggedout';
@@ -442,7 +442,7 @@ function olderMenu(btn: Element, host: string, id: string) {
     if (b.dataset.pact === 'resume') await resumeOlder(host, e);
   });
 }
-const resumeCmd = (e: HistoryEntry) => ({ claude: 'claude --resume', codex: 'codex resume', opencode: 'opencode -s', omp: 'omp -r' } as Record<string, string>)[e.tool] ?? '';
+const resumeCmd = (e: HistoryEntry) => ({ claude: 'claude --resume', codex: 'codex resume', opencode: 'opencode -s', omp: 'omp -r', agy: 'agy --resume' } as Record<string, string>)[e.tool] ?? '';
 async function resumeOlder(host: string, e: HistoryEntry) {
   toast(`Resuming ${esc(e.name)}…`);
   try {
@@ -490,10 +490,12 @@ function toolsPanel() {
     const mine = fs && (fs.harness ?? 'claude') === t.id ? [fs.sessionId, fs.conversation].filter(Boolean) : [];
     const c = (t.ctx ?? []).find(x => mine.includes(x.id)) ?? (t.ctx ?? [])[0];
     const ctx = c ? `<span class="ctx ${usageClass(c.pct)}" title="Context window ${Math.round(c.pct)}% full${(t.ctx ?? []).includes(c) && mine.includes(c.id) ? ' in the session you are in' : ' in its most recent session'}">CTX ${Math.round(c.pct)}%</span>` : '';
-    const bars = (t.windows ?? []).map(w => {
+    const bars = (t.windows ?? []).map((w, i, ws) => {
       const p = Math.min(100, Math.round(w.pct));
-      const tip = `${w.label} window: ${p}% used${w.resetsAt ? `, resets in ${until(w.resetsAt)}` : ''}${t.estimated ? ' (last known)' : ''}`;
-      return `<div class="ubar" title="${esc(tip)}"><span class="ul">${esc(w.label)}</span><span class="bar"><i class="${usageClass(w.pct)}" style="width:${Math.max(p, 2)}%"></i></span><span class="up">${p}%</span><span class="ur">${w.resetsAt ? until(w.resetsAt) : ''}</span></div>`;
+      const tip = `${w.group ? w.group + ' ' : ''}${w.label} window: ${p}% used${w.resetsAt ? `, resets in ${until(w.resetsAt)}` : ''}${t.estimated ? ' (last known)' : ''}`;
+      // limits per model group (agy): each group's windows under its name
+      const head = w.group && w.group !== ws[i - 1]?.group ? `<div class="ugroup">${esc(w.group)}</div>` : '';
+      return `${head}<div class="ubar" title="${esc(tip)}"><span class="ul">${esc(w.label)}</span><span class="bar"><i class="${usageClass(w.pct)}" style="width:${Math.max(p, 2)}%"></i></span><span class="up">${p}%</span><span class="ur">${w.resetsAt ? until(w.resetsAt) : ''}</span></div>`;
     }).join('');
     const spend = (t.spend ?? []).map(x => `<span title="${esc(x.label)}: ${x.tokens.toLocaleString()} tokens${x.cost ? ', $' + x.cost.toFixed(2) : ''}"><i>${esc(x.label)}</i> ${tokens(x.tokens)}${x.cost ? ' · $' + (x.cost < 10 ? x.cost.toFixed(2) : Math.round(x.cost)) : ''}</span>`).join('');
     return `<div class="tool ${t.signedIn ? '' : 'dim'}"><div class="th"><span class="toolmark lg" title="${esc(t.name)}${t.version ? ' ' + esc(t.version) : ''}${t.plan ? ' · ' + esc(t.plan) : ''}">${logo(t.id)}</span><b>${esc(t.name)}</b>${ctx}${t.signedIn ? '' : '<small>not signed in</small>'}</div>${bars}${spend ? `<div class="uspend">${spend}</div>` : ''}</div>`;
@@ -1520,6 +1522,8 @@ async function sessionAction(host: string, id: string, verb: 'stop' | 'respawn' 
 function openVeil(html: string) { const v = $('#veil')!; v.innerHTML = html; v.classList.add('show'); }
 const closeVeil = () => { const v = $('#veil')!; v.classList.remove('show'); v.innerHTML = ''; };
 
+/** The tools that have Remote Control of their own, which a new session can start with. */
+const RC_TOOLS = ['claude', 'agy'];
 function newSession(prompt = '', hostId?: string) {
   const f = focusedSession();
   const hostsList = S?.hosts ?? [];
@@ -1536,8 +1540,9 @@ function newSession(prompt = '', hostId?: string) {
       <div class="field"><label>Name</label><input class="input" id="nsName" placeholder="optional"></div></div>
       <div class="two"><div class="field cl-only"><label>Model</label><select class="input" id="nsModel"><option value="">Default</option><option value="opus">Opus</option><option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="fable">Fable</option></select></div>
       <div class="field hn-only"><label>Model</label><input class="input" id="nsHModel" placeholder="Default"></div>
-      <div class="field cl-only"><label>Permission mode</label><select class="input" id="nsPerm"><option value="">Default</option><option value="auto">Auto</option><option value="acceptEdits">Accept edits</option><option value="plan">Plan</option><option value="manual">Manual</option></select></div></div>
-      <div class="toggle cl-only"><div class="t"><b>${ic('rc', 'sm')} Remote Control</b><small>Reach this session from claude.ai and the Claude app. Default set in Settings.</small></div><button class="sw ${rc ? 'on' : ''}" id="nsRc" aria-label="Remote Control"></button></div>
+      <div class="field cl-only"><label>Permission mode</label><select class="input" id="nsPerm"><option value="">Default</option><option value="auto">Auto</option><option value="acceptEdits">Accept edits</option><option value="plan">Plan</option><option value="manual">Manual</option></select></div>
+      <div class="field agy-only"><label>Mode</label><select class="input" id="nsAMode"><option value="">Default</option><option value="accept-edits">Accept edits</option><option value="auto">Auto</option><option value="plan">Plan</option></select></div></div>
+      <div class="toggle rc-ok"><div class="t"><b>${ic('rc', 'sm')} Remote Control</b><small id="nsRcHint"></small></div><button class="sw ${rc ? 'on' : ''}" id="nsRc" aria-label="Remote Control"></button></div>
       <div class="field"><label>First prompt</label><textarea class="input" id="nsPrompt" placeholder="Optional. Paste from Promptpad, or leave empty to start idle.">${esc(prompt)}</textarea>
       <div class="hint cl-only">Runs <code>claude</code> in a terminal held by the host's agent (<code>claude --bg</code> on a host without one).</div>
       <div class="hint hn-only">Runs in a terminal held by the host's agent, which it needs.</div></div>
@@ -1558,6 +1563,9 @@ function newSession(prompt = '', hostId?: string) {
     $$('#veil .harnesspick button').forEach(x => x.classList.toggle('on', (x as HTMLElement).dataset.hn === harness));
     $$<HTMLElement>('#veil .cl-only').forEach(x => x.hidden = harness !== 'claude');
     $$<HTMLElement>('#veil .hn-only').forEach(x => x.hidden = harness === 'claude');
+    $$<HTMLElement>('#veil .agy-only').forEach(x => x.hidden = harness !== 'agy');
+    $$<HTMLElement>('#veil .rc-ok').forEach(x => x.hidden = !RC_TOOLS.includes(harness));
+    $('#nsRcHint')!.textContent = harness === 'agy' ? 'Reach this session from Antigravity on the web and in its app. Default set in Settings.' : 'Reach this session from claude.ai and the Claude app. Default set in Settings.';
   };
   $$<HTMLButtonElement>('#veil .harnesspick button').forEach(b => b.onclick = () => { harness = b.dataset.hn!; ls.set('swarmroom.harness', harness); showHarness(); });
   showHarness();
@@ -1567,7 +1575,7 @@ function newSession(prompt = '', hostId?: string) {
     btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Starting…';
     const val = (s: string) => ($(s) as HTMLInputElement).value.trim();
     const cl = harness === 'claude';
-    const req = { host, harness, cwd: val('#nsDir').replace(/([^:\\/])[\\/]+$/, '$1'), name: val('#nsName'), model: cl ? val('#nsModel') : val('#nsHModel'), permissionMode: cl ? val('#nsPerm') : '', remoteControl: cl && rc, prompt: val('#nsPrompt') };
+    const req = { host, harness, cwd: val('#nsDir').replace(/([^:\\/])[\\/]+$/, '$1'), name: val('#nsName'), model: cl ? val('#nsModel') : val('#nsHModel'), permissionMode: cl ? val('#nsPerm') : harness === 'agy' ? val('#nsAMode') : '', remoteControl: RC_TOOLS.includes(harness) && rc, prompt: val('#nsPrompt') };
     try {
       const r = await api.newSession(req);
       if (r.term) {

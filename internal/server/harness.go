@@ -1,6 +1,6 @@
 package server
 
-// Codex, OpenCode and omp sessions (internal/harness). They run in a host's agent: new ones are
+// Codex, OpenCode, omp and Antigravity (agy) sessions (internal/harness). They run in a host's agent: new ones are
 // started there, and one running in another terminal is ended and resumed there (a takeover).
 // Without an agent swarmroom only lists them.
 
@@ -38,7 +38,11 @@ func (s *Server) probeHarnesses(h hosts.Host) []claude.Session {
 	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	res := harness.Probe(ctx, h.ID, h.Local(), run, listOC, prev)
+	var gather harness.Gatherer
+	if c := s.connectedAgent(h.ID); c != nil && !h.Local() {
+		gather = func(ctx context.Context, listOC bool) ([]byte, error) { return c.Harness(listOC) }
+	}
+	res := harness.Probe(ctx, h.ID, h.Local(), run, gather, listOC, prev)
 	s.mu.Lock()
 	s.harn[h.ID] = res
 	if listOC {
@@ -58,10 +62,15 @@ func harnessBin(h hosts.Host, hn harness.Harness) string {
 		return p
 	}
 	home, _ := os.UserHomeDir()
-	for _, d := range []string{".opencode/bin", ".local/bin", ".bun/bin", "bin", ".npm-global/bin"} {
-		p := filepath.Join(home, d, hn.Bin)
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p
+	for _, d := range []string{".opencode/bin", ".local/bin", ".bun/bin", "bin", ".npm-global/bin", os.Getenv("LOCALAPPDATA") + "/agy/bin"} {
+		for _, ext := range []string{"", ".exe"} {
+			p := filepath.Join(home, d, hn.Bin+ext)
+			if filepath.IsAbs(filepath.FromSlash(d)) {
+				p = filepath.Join(d, hn.Bin+ext)
+			}
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
 		}
 	}
 	return hn.Bin
@@ -88,7 +97,7 @@ func (s *Server) newHarnessSession(w http.ResponseWriter, h hosts.Host, id strin
 		fail(w, 400, err)
 		return
 	}
-	args, err := hn.StartArgs(n.Model, n.Prompt)
+	args, err := hn.StartArgs(n)
 	if err != nil {
 		fail(w, 400, err)
 		return
@@ -122,6 +131,9 @@ func (s *Server) takeOverHarness(ctx context.Context, w http.ResponseWriter, h h
 	}
 	ended := time.Since(t0)
 	cmd := append([]string{harnessBin(h, hn)}, hn.ResumeArgs(sess.Conversation)...)
+	if hn.ID == "agy" && sess.RC && len(cmd) > 1 {
+		cmd = append(cmd, "--remote-control") // keeps it reachable as it was
+	}
 	t, err := s.startHeld(h, "harness", sess.Conversation, sess.Name, sess.Cwd, cmd, 120, 32)
 	if err != nil {
 		fail(w, 500, err)

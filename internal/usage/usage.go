@@ -1,4 +1,4 @@
-// Package usage reports which coding tools (Claude Code, Codex, OpenCode, omp) are installed on
+// Package usage reports which coding tools (Claude Code, Codex, OpenCode, omp, agy) are installed on
 // this computer and how much of their plan limits (the 5 hour and 7 day windows) is used.
 //
 // It runs wherever swarmroom's agent runs, reads only that computer's own files, and sends only
@@ -31,14 +31,15 @@ import (
 
 // Window is one usage window (5 hours, 7 days).
 type Window struct {
-	Label    string  `json:"label"`    // "5h", "7d"
-	Pct      float64 `json:"pct"`      // used, 0 to 100
-	ResetsAt int64   `json:"resetsAt"` // unix seconds; 0 if unknown
+	Group    string  `json:"group,omitempty"` // a tool with limits per model group (agy): which group
+	Label    string  `json:"label"`           // "5h", "7d"
+	Pct      float64 `json:"pct"`             // used, 0 to 100
+	ResetsAt int64   `json:"resetsAt"`        // unix seconds; 0 if unknown
 }
 
 // Tool is one coding tool on a computer.
 type Tool struct {
-	ID        string   `json:"id"` // claude | codex | opencode | omp
+	ID        string   `json:"id"` // claude | codex | opencode | omp | agy
 	Name      string   `json:"name"`
 	Version   string   `json:"version,omitempty"`
 	SignedIn  bool     `json:"signedIn"`
@@ -56,6 +57,7 @@ var tools = []struct{ id, name, bin string }{
 	{"codex", "Codex", "codex"},
 	{"opencode", "OpenCode", "opencode"},
 	{"omp", "omp", "omp"},
+	{"agy", "Antigravity", "agy"},
 }
 
 var (
@@ -101,6 +103,10 @@ func Collect(ctx context.Context) []Tool {
 		case "omp":
 			x.SignedIn = true // no login of its own to check
 			x.Spend = ompSpend(time.Now())
+		case "agy":
+			var w []Window
+			w, x.Plan, x.SignedIn = agyUsage(ctx, bin)
+			x.Windows = pruned(w)
 		}
 		out = append(out, x)
 	}

@@ -8,7 +8,8 @@
 //   - Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl (session_meta has the id and cwd),
 //     titles in ~/.codex/session_index.jsonl;
 //   - omp: ~/.omp/agent/sessions/<folder>/*.jsonl (a title line, then the session line);
-//   - OpenCode: its own `opencode api GET /api/session` (OpenCode 2) or `session list`.
+//   - OpenCode: its own `opencode api GET /api/session` (OpenCode 2) or `session list`;
+//   - Antigravity (agy): its conversation database (internal/agy), subagents left out.
 package history
 
 import (
@@ -25,12 +26,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jthunderbird/swarmroom/internal/agy"
 	"github.com/jthunderbird/swarmroom/internal/claude"
 )
 
 // Entry is one stored conversation.
 type Entry struct {
-	Tool       string `json:"tool"` // claude | codex | opencode | omp
+	Tool       string `json:"tool"` // claude | codex | opencode | omp | agy
 	ID         string `json:"id"`   // the tool's own session id, as its resume option takes it
 	Name       string `json:"name"`
 	Cwd        string `json:"cwd"`
@@ -96,6 +98,11 @@ func List(ctx context.Context, limit int) []Entry {
 		}
 	}
 	out = append(out, openCode(ctx, home)...)
+	for _, c := range agy.List(ctx, limit, true) {
+		if safeID.MatchString(c.ID) {
+			out = append(out, Entry{Tool: "agy", ID: c.ID, Name: c.Name(), Cwd: c.Cwd(), At: c.Modified.UnixMilli()})
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].At > out[j].At })
 	if len(out) > limit {
 		out = out[:limit]
