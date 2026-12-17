@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/jthunderbird/swarmroom/internal/agy"
+	"github.com/jthunderbird/swarmroom/internal/agy/agytest"
 )
 
 func write(t *testing.T, path, body string, age time.Duration) {
@@ -71,5 +74,30 @@ func TestList(t *testing.T) {
 	}
 	if l := List(context.Background(), 2); len(l) != 2 {
 		t.Errorf("limit: %d", len(l))
+	}
+}
+
+func TestAgy(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", "")
+	proj := filepath.Join(home, "proj")
+	os.MkdirAll(proj, 0o755)
+	now := time.Now().Truncate(time.Millisecond)
+	agytest.Fixture(t,
+		agy.Conv{ID: "11111111-2222-4333-8444-555566667777", Title: "Wire the parser", Workspaces: []string{proj}, Modified: now},
+		agy.Conv{ID: "sub-1", Title: "subagent", Workspaces: []string{proj}, Modified: now, Parent: "x", Depth: 1},
+		agy.Conv{ID: "22222222-2222-4333-8444-555566667777", Preview: "first prompt", Workspaces: []string{"/gone/folder"}, Modified: now.Add(-time.Hour)},
+	)
+	l := List(context.Background(), 10)
+	if len(l) != 2 {
+		t.Fatalf("subagents left out: %+v", l)
+	}
+	if e := l[0]; e.Tool != "agy" || e.Name != "Wire the parser" || e.Cwd != proj || e.At != now.UnixMilli() || e.FolderGone {
+		t.Fatalf("%+v", e)
+	}
+	if e := l[1]; e.Name != "first prompt" || !e.FolderGone {
+		t.Fatalf("%+v", e)
 	}
 }

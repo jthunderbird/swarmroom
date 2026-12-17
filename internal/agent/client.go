@@ -182,6 +182,16 @@ func (c *Client) Tools() ([]usage.Tool, error) {
 	return r.Tools, err
 }
 
+// Harness collects what harness.Probe reads on the agent's computer (harness.Gather); listOC
+// also lists OpenCode 1's sessions.
+func (c *Client) Harness(listOC bool) ([]byte, error) {
+	var r struct {
+		Out string `json:"out"`
+	}
+	err := c.call(Req{Op: "harness", Force: listOC}, &r)
+	return []byte(r.Out), err
+}
+
 // History lists the conversations the coding tools keep on the agent's computer, newest first.
 func (c *Client) History() ([]history.Entry, error) {
 	var r struct {

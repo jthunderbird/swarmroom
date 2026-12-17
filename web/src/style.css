@@ -457,6 +457,7 @@ body.phone .phead .acts{opacity:1}
 .tool .th small{color:var(--faint);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .ubar{display:grid;grid-template-columns:18px 1fr 30px 38px;align-items:center;gap:6px;margin-top:4px;font:500 10.5px/12px Inter,sans-serif;color:var(--muted)}
 .ubar .ul{color:var(--faint)}
+.ugroup{margin-top:6px;font:600 10px/12px Inter,sans-serif;color:var(--muted);letter-spacing:.02em}
 .ubar .bar{height:5px;border-radius:99px;background:var(--border);overflow:hidden}
 .ubar .bar i{display:block;height:100%;border-radius:99px;transition:width .4s}
 .ubar .bar i.ok{background:var(--ok)}.ubar .bar i.warn{background:var(--warn)}.ubar .bar i.bad{background:var(--bad)}

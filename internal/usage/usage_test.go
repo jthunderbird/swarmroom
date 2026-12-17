@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -161,6 +162,33 @@ func TestClaudeWindow(t *testing.T) {
 	} {
 		if got := claudeWindow(c.model, c.used, c.oneM); got != c.want {
 			t.Errorf("claudeWindow(%q, %d, %v) = %d, want %d", c.model, c.used, c.oneM, got, c.want)
+		}
+	}
+}
+
+func TestAgyWindows(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	reset5 := now.Add(3 * time.Hour).UTC().Format(time.RFC3339)
+	reset7 := now.Add(4 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	for name, c := range map[string]struct {
+		in   string
+		want []Window
+		plan string
+	}{
+		// the status line's shape: a map of bucket ids
+		"buckets": {`{"quota":{"gemini-weekly":{"remaining_fraction":0.9378,"reset_time":"` + reset7 + `"},"gemini-5h":{"remaining_fraction":0.5,"reset_in_seconds":10800},"claude-weekly":{"remaining_fraction":1}}}`,
+			[]Window{{Group: "Gemini", Label: "5h", Pct: 50, ResetsAt: now.Unix() + 10800}, {Group: "Gemini", Label: "7d", Pct: 6.2, ResetsAt: now.Add(4 * 24 * time.Hour).Unix()}, {Group: "Claude/GPT", Label: "7d", Pct: 0}}, ""},
+		// rows of model groups with their limits, percentages, a plan, text before the JSON
+		"rows": {`note: refreshed` + "\n" + `{"plan":"Google AI Pro","groups":[{"name":"Gemini models","limits":[{"window":"5-hour","remaining_percent":20,"reset_time":"` + reset5 + `"},{"window":"weekly","remaining_percent":"75%"}]},{"name":"Claude and GPT models","limits":[{"window":"5-hour","used_fraction":0.25}]}]}`,
+			[]Window{{Group: "Gemini", Label: "5h", Pct: 80, ResetsAt: now.Add(3 * time.Hour).Unix()}, {Group: "Gemini", Label: "7d", Pct: 25}, {Group: "Claude/GPT", Label: "5h", Pct: 25}}, "Google AI Pro"},
+		// no labels at all: the reset tells the window
+		"bare":   {`[{"remaining_fraction":0.1,"reset_in_seconds":600}]`, []Window{{Label: "5h", Pct: 90, ResetsAt: now.Unix() + 600}}, ""},
+		"error":  {`Error: Please sign in to view account usage.`, nil, ""},
+		"counts": {`{"buckets":[{"id":"gemini-weekly","remaining":45}]}`, nil, ""},
+	} {
+		got, plan := agyWindows([]byte(c.in), now)
+		if !reflect.DeepEqual(got, c.want) || plan != c.plan {
+			t.Errorf("%s: got %+v %q\nwant %+v %q", name, got, plan, c.want, c.plan)
 		}
 	}
 }

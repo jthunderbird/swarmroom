@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"github.com/jthunderbird/swarmroom/internal/browse"
 	"github.com/jthunderbird/swarmroom/internal/fsx"
+	"github.com/jthunderbird/swarmroom/internal/harness"
 	"github.com/jthunderbird/swarmroom/internal/history"
 	"github.com/jthunderbird/swarmroom/internal/hosts"
 	"github.com/jthunderbird/swarmroom/internal/usage"
@@ -443,6 +444,10 @@ func (a *agent) serveStream(st net.Conn) {
 	case "history":
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		reply(st, map[string]any{"entries": history.List(ctx, history.Max)})
+		cancel()
+	case "harness":
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		reply(st, map[string]any{"out": string(harness.Gather(ctx, r.Force))})
 		cancel()
 	case "tools":
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

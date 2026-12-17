@@ -41,7 +41,7 @@ func binDirs() []string {
 	case "windows":
 		for _, e := range []string{"APPDATA", "LOCALAPPDATA"} {
 			if v := os.Getenv(e); v != "" {
-				dirs = append(dirs, filepath.Join(v, "npm"), filepath.Join(v, "Programs", "claude"), filepath.Join(v, "Programs", "codex"))
+				dirs = append(dirs, filepath.Join(v, "npm"), filepath.Join(v, "Programs", "claude"), filepath.Join(v, "Programs", "codex"), filepath.Join(v, "agy", "bin"))
 			}
 		}
 		dirs = append(dirs, filepath.Join(h, "AppData", "Roaming", "npm"), filepath.Join(h, "AppData", "Local", "Programs", "claude"))

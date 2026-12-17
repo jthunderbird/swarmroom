@@ -2,7 +2,7 @@
 
 # swarmroom
 
-One window for the AI coding agents you run: Claude Code, Codex, OpenCode and omp, on this computer and over SSH. It lists every session with its status, opens any of them in a pane next to a terminal, your unsent prompts, a live view of subagents and a file browser, and keeps them running when you close the window.
+One window for the AI coding agents you run: Claude Code, Codex, OpenCode, omp and Antigravity, on this computer and over SSH. It lists every session with its status, opens any of them in a pane next to a terminal, your unsent prompts, a live view of subagents and a file browser, and keeps them running when you close the window.
 
 ![A Claude Code session beside a terminal and promptpad; the session list with status on the left; tools and plan usage at the bottom left](docs/img/hero.png)
 
@@ -22,7 +22,7 @@ On Windows swarmroom opens in its own window (WebView2, the Edge engine that com
 
 ### Every session in one list
 
-The sidebar lists sessions by host, most recently active first, under the names you know from `/resume`. A pulsing green dot is working (also while a session whose turn ended still has a command, monitor or subagent running; hover the dot to see which), amber is waiting for you, and the pill on the right shows whether Remote Control is on (click "off" to turn it on). A session you started in some other terminal moves into swarmroom when you open it, keeping its conversation. The tool's mark (Claude, Codex, OpenCode, omp) shows which agent a session is.
+The sidebar lists sessions by host, most recently active first, under the names you know from `/resume`. A pulsing green dot is working (also while a session whose turn ended still has a command, monitor or subagent running; hover the dot to see which), amber is waiting for you, and the pill on the right shows whether Remote Control is on (click "off" to turn it on). A session you started in some other terminal moves into swarmroom when you open it, keeping its conversation. The tool's mark (Claude, Codex, OpenCode, omp, Antigravity) shows which agent a session is.
 
 ### Panes
 
@@ -56,7 +56,7 @@ A Browser pane shows web pages from one host, picked like Files (from a session'
 
 ![Claude Code and Codex with a context percentage and 5 hour and 7 day plan usage bars, OpenCode, omp with tokens and cost](docs/img/tools.png)
 
-The bottom left lists the coding tools installed on the host you are looking at. **CTX** is how full the context window is in the session you are in (or the tool's most recent one), and turns amber and red like the bars. Claude Code and Codex show the 5 hour and 7 day plan windows with the time until each resets; an account with nothing used shows no bars. OpenCode and omp bill by the token, so they show tokens and cost for today and the last 7 days. Each host's agent reads that host's own files and only percentages and times reach the window.
+The bottom left lists the coding tools installed on the host you are looking at. **CTX** is how full the context window is in the session you are in (or the tool's most recent one), and turns amber and red like the bars. Claude Code and Codex show the 5 hour and 7 day plan windows with the time until each resets; an account with nothing used shows no bars. Antigravity has its limits per model group (Gemini; Claude and GPT), so it shows each group's 5 hour and 7 day windows, as `agy usage` reports them. OpenCode and omp bill by the token, so they show tokens and cost for today and the last 7 days. Each host's agent reads that host's own files and only percentages and times reach the window.
 
 ### Also
 
@@ -65,7 +65,7 @@ The bottom left lists the coding tools installed on the host you are looking at.
 - **Themes:** Settings has four dark and four light themes (Swarmroom, Promptpad, which matches promptpad's own colors, Graphite, Deep Sea; Swarmroom, Promptpad, Paper, Mint). The sun/moon in the top bar switches between the dark and the light one you picked.
 - **Copy to session:** in promptpad, the button under a block's copy button sends the block to any running session (on any host) as pasted text with a newline at the end. By default it is not submitted and you press Enter; turn on "Copy to session runs the prompt" in Settings to have swarmroom press Enter for you.
 - **Dictation:** the microphone button (in a session or terminal pane's header on a desktop, beside the message bar on a phone) opens the text box and listens: words appear as you speak. **Stop** ends listening and keeps the text to edit; **Send** sends at once, with the last words. It uses the browser's own speech recognition (Chrome, Edge, Safari; the audio goes to Google, Microsoft or Apple), so it needs HTTPS or this computer; the button is hidden where the browser has none (Firefox). Settings > Dictation language picks the language per device.
-- **Older sessions:** under each host, a collapsed "Older sessions" section lists the 100 most recent conversations that Claude Code, Codex, OpenCode and omp keep there but that no longer run (including ones `claude agents` has forgotten), with a filter. Pick one and **Resume in swarmroom** runs `claude --resume`, `codex resume`, `opencode -s` or `omp -r` in its folder, and that terminal is the session's view. A conversation whose folder was deleted is shown but cannot be resumed.
+- **Older sessions:** under each host, a collapsed "Older sessions" section lists the 100 most recent conversations that Claude Code, Codex, OpenCode, omp and Antigravity keep there but that no longer run (including ones `claude agents` has forgotten), with a filter. Pick one and **Resume in swarmroom** runs `claude --resume`, `codex resume`, `opencode -s`, `omp -r` or `agy --resume` in its folder, and that terminal is the session's view. A conversation whose folder was deleted is shown but cannot be resumed.
 - **Sidebar:** the button at the bottom of the sidebar collapses it to a rail of icons (Promptpad, Hivewire, Files, each session as its tool's logo with its status dot; the expand button stays at the bottom, above Settings). Hover an icon to see what it is; clicking does what the full sidebar does, and the rail stays until you expand it again.
 - **On a phone:** a window 767 px wide or less (or Settings > Layout on this device > Phone) gets the phone layout. Home is the session list; a session shows on its own, with the hamburger to switch. Tapping the session opens a text box above the keyboard where Return makes a new line, and **Send** runs the prompt (Cancel keeps the draft). A key row gives Esc, Tab, arrows, Enter, Ctrl+C and 1 to 3 for menus and permission prompts, and the keyboard button types straight into the terminal. Panes you open show one at a time, with a switcher in the pane header.
 - **Terminals and files in a session:** a terminal or file browser opened in a session's workspace starts in that session's folder (the Files button in the sidebar starts at home).
@@ -134,6 +134,7 @@ swarmroom has **no login of its own**. Anyone who can reach the port can use it,
 | Codex | `codex` | `~/.codex` | `CODEX_HOME` |
 | OpenCode | `opencode` | `~/.local/share/opencode` | `XDG_DATA_HOME` |
 | omp | `omp` | `~/.omp/agent` | `PI_CODING_AGENT_DIR` |
+| Antigravity | `agy` | `~/.gemini/antigravity-cli` | |
 
 On Windows these are under your user folder (`%USERPROFILE%`). Programs are found on the PATH, then in the usual install folders (`~/.local/bin`, npm's global folder, Homebrew). On Windows itself, running Codex, OpenCode and omp sessions are not listed (finding them reads Linux `/proc`), though new ones can be started.
 

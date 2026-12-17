@@ -6,11 +6,11 @@ export interface Session {
   pid: number; startedAt: number; activity: number; rc: boolean; running: boolean;
   ui: 'working' | 'waiting' | 'idle' | 'stale' | 'failed' | 'loggedout' | 'offline';
   held?: string; // terminal id when swarmroom's agent holds the session
-  harness?: 'codex' | 'opencode' | 'omp'; // absent for Claude Code
+  harness?: 'codex' | 'opencode' | 'omp' | 'agy'; // absent for Claude Code
   background?: 'shell' | 'subagent'; // what keeps an otherwise idle session working
   conversation?: string; // a harness session's own id, once it has one
 }
-export interface UsageWindow { label: string; pct: number; resetsAt: number }
+export interface UsageWindow { group?: string; label: string; pct: number; resetsAt: number }
 export interface Tool { id: string; name: string; version?: string; signedIn: boolean; plan?: string; windows?: UsageWindow[]; estimated?: boolean; spend?: { label: string; tokens: number; cost: number }[]; ctx?: { id: string; pct: number; at: number }[] }
 export interface HostState {
   id: string; name: string; ssh?: string; local: boolean; polled: boolean; auth: string; needsLogin: boolean;
@@ -67,7 +67,7 @@ export const api = {
 
 /** A conversation a coding tool keeps on a host (older sessions in the sidebar). */
 export interface HistoryEntry {
-  tool: 'claude' | 'codex' | 'opencode' | 'omp';
+  tool: 'claude' | 'codex' | 'opencode' | 'omp' | 'agy';
   id: string; name: string; cwd: string;
   at: number; // last written, ms
   folderGone?: boolean;

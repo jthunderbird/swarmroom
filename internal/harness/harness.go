@@ -1,5 +1,5 @@
-// Package harness finds and drives the coding agents other than Claude Code: Codex, OpenCode
-// and omp. Claude Code lists its own sessions (`claude agents`); these don't, so swarmroom
+// Package harness finds and drives the coding agents other than Claude Code: Codex, OpenCode,
+// omp and Antigravity (agy). Claude Code lists its own sessions (`claude agents`); these don't, so swarmroom
 // finds them itself:
 //
 //   - running processes named codex, opencode or omp that have a terminal (Linux /proc);
@@ -7,20 +7,24 @@
 //     that folder's store written since the process started:
 //   - Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl (session_meta has the cwd);
 //   - OpenCode: `opencode session list --format json` (sessions live in a sqlite database);
-//   - omp: ~/.omp/agent/sessions/<folder>/*.jsonl (the session line has the cwd).
+//   - omp: ~/.omp/agent/sessions/<folder>/*.jsonl (the session line has the cwd);
+//   - agy: its conversation database (internal/agy), which only Go can read: Gather adds it.
 //
-// One shell script collects all of it, locally or through a host's agent.
+// One shell script collects all of it, locally or through a host's agent; Gather (in the agent,
+// or in swarmroom for this computer) runs it and adds what needs Go.
 package harness
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,7 +36,7 @@ import (
 
 // Harness describes one coding agent.
 type Harness struct {
-	ID    string // codex | opencode | omp
+	ID    string // codex | opencode | omp | agy
 	Label string
 	Bin   string
 	// Grace is how long it gets to exit after SIGTERM before SIGKILL.
@@ -45,6 +49,7 @@ var All = []Harness{
 	// OpenCode ignores SIGTERM, SIGINT and SIGHUP for 5 to 20 s (PoC), so it is killed after 10 s.
 	{ID: "opencode", Label: "OpenCode", Bin: "opencode", Grace: 10 * time.Second},
 	{ID: "omp", Label: "omp", Bin: "omp", Grace: 10 * time.Second},
+	{ID: "agy", Label: "Antigravity", Bin: "agy", Grace: 10 * time.Second},
 }
 
 // Get returns the harness with that id.
@@ -59,8 +64,14 @@ func Get(id string) (Harness, bool) {
 
 var safeArg = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]*$`)
 
-// StartArgs are the arguments for a new interactive session (without the binary).
-func (h Harness) StartArgs(model, prompt string) ([]string, error) {
+// AgyModes are agy's --mode values, its counterpart of Claude Code's permission modes.
+var AgyModes = []string{"accept-edits", "auto", "plan"}
+
+// StartArgs are the arguments for a new interactive session (without the binary). Of n's
+// fields, model and prompt apply to every harness; agy also takes the permission mode (one of
+// AgyModes) and Remote Control.
+func (h Harness) StartArgs(n claude.NewSession) ([]string, error) {
+	model, prompt := n.Model, n.Prompt
 	if !safeArg.MatchString(model) {
 		return nil, fmt.Errorf("bad model")
 	}
@@ -73,10 +84,23 @@ func (h Harness) StartArgs(model, prompt string) ([]string, error) {
 			a = append(a, "--model", model)
 		}
 	}
+	if h.ID == "agy" {
+		if m := n.PermissionMode; m != "" {
+			if !slices.Contains(AgyModes, m) {
+				return nil, fmt.Errorf("bad mode %q", m)
+			}
+			a = append(a, "--mode", m)
+		}
+		if n.RemoteControl {
+			a = append(a, "--remote-control")
+		}
+	}
 	if prompt != "" {
 		switch h.ID {
 		case "opencode":
 			a = append(a, "--prompt", prompt)
+		case "agy":
+			a = append(a, "-i", prompt) // runs it, then stays interactive
 		default: // codex [PROMPT], omp [MESSAGES]
 			a = append(a, "--", prompt)
 		}
@@ -96,6 +120,8 @@ func (h Harness) ResumeArgs(id string) []string {
 		return []string{"-s", id}
 	case "omp":
 		return []string{"-r", id}
+	case "agy":
+		return []string{"--resume", id}
 	}
 	return nil
 }
@@ -114,7 +140,7 @@ echo "@@PROCS@@"
 seen=" "
 for p in /proc/[0-9]*; do
   read -r c < "$p/comm" 2>/dev/null || continue
-  case "$c" in codex|opencode|omp) ;; *) continue ;; esac
+  case "$c" in codex|opencode|omp|agy) ;; *) continue ;; esac
   st=$(sed 's/^.*) //' "$p/stat" 2>/dev/null) || continue
   set -- $st
   [ "${5:-0}" = 0 ] && continue
@@ -208,29 +234,44 @@ type Result struct {
 	ocBin    string // a running OpenCode's program, to ask its service about permission requests
 }
 
-// Probe finds the running harness sessions on host. run executes the script there; nil runs
-// it locally with sh (not on Windows). prev is the previous result (for OpenCode's list).
-func Probe(ctx context.Context, host string, local bool, run claude.ScriptRunner, listOC bool, prev Result) Result {
-	if run == nil {
-		if !local || runtime.GOOS == "windows" {
-			return Result{}
-		}
-		run = func(ctx context.Context, script string) ([]byte, error) {
-			c := exec.CommandContext(ctx, "sh", "-c", script)
-			hosts.Background(c)
-			return c.CombinedOutput()
+// Gatherer collects Gather's output on a host (through its agent).
+type Gatherer func(ctx context.Context, listOC bool) ([]byte, error)
+
+// Probe finds the running harness sessions on host. gather collects what Gather does there (an
+// agent's op); without it, or when it fails (an agent from before the op), run executes the shell
+// script there. On this computer (local, both nil) Gather runs here. prev is the previous result
+// (for OpenCode's list).
+func Probe(ctx context.Context, host string, local bool, run claude.ScriptRunner, gather Gatherer, listOC bool, prev Result) Result {
+	if local && run == nil && gather == nil {
+		gather = func(ctx context.Context, listOC bool) ([]byte, error) { return Gather(ctx, listOC), nil }
+		if runtime.GOOS != "windows" {
+			run = func(ctx context.Context, script string) ([]byte, error) {
+				c := exec.CommandContext(ctx, "sh", "-c", script)
+				hosts.Background(c)
+				return c.CombinedOutput()
+			}
 		}
 	}
-	script := Script
-	if listOC {
-		script = "SR_OC=1\n" + script
+	var out []byte
+	var err error = errors.New("no gatherer")
+	if gather != nil {
+		out, err = gather(ctx, listOC)
 	}
-	out, err := run(ctx, script)
+	if err != nil {
+		if run == nil {
+			return prev
+		}
+		script := Script
+		if listOC {
+			script = "SR_OC=1\n" + script
+		}
+		out, err = run(ctx, script)
+	}
 	if err != nil && !bytes.Contains(out, []byte("@@END@@")) {
 		return prev
 	}
 	res := parse(host, out, listOC, prev, time.Now().Unix())
-	if bytes.Contains(out, []byte("@@OCV2@@")) {
+	if bytes.Contains(out, []byte("@@OCV2@@")) && run != nil {
 		ocWaiting(ctx, run, &res)
 	}
 	return res
@@ -358,6 +399,13 @@ func parse(host string, out []byte, listedOC bool, prev Result, now int64) Resul
 			stores["omp"] = append(stores["omp"], s)
 		}
 	}
+	for _, line := range lines(section(out, "AGY")) {
+		f := strings.Split(line, "\t")
+		if len(f) < 5 {
+			continue
+		}
+		stores["agy"] = append(stores["agy"], stored{mtime: atoi(f[0]), id: f[1], cwd: f[2], title: f[3], turn: f[4] == "1"})
+	}
 	oc := prev.OpenCode
 	if v2 := bytes.TrimSpace(section(out, "OCV2")); len(v2) > 0 {
 		oc = parseOCV2(v2, section(out, "OCACTIVE"))
@@ -414,11 +462,12 @@ func match(p proc, store []stored, taken map[string]bool) stored {
 		return stored{id: id, cwd: p.cwd}
 	}
 	var best stored
+	cont := p.harness == "agy" && (slices.Contains(p.args, "-c") || slices.Contains(p.args, "--continue"))
 	for _, s := range store {
 		if s.cwd != p.cwd || taken[p.harness+s.id] {
 			continue
 		}
-		if s.mtime < p.start-2 {
+		if s.mtime < p.start-2 && !cont {
 			continue // not written since the process started: an older session in that folder
 		}
 		if best.id == "" || s.mtime > best.mtime {
@@ -458,6 +507,15 @@ func resumeID(p proc) string {
 			if v, ok := strings.CutPrefix(a[i], "--resume="); ok {
 				return v
 			}
+		case "agy":
+			if a[i] == "-r" || a[i] == "--resume" || a[i] == "--conversation" {
+				return next()
+			}
+			for _, f := range []string{"-r=", "--resume=", "--conversation="} {
+				if v, ok := strings.CutPrefix(a[i], f); ok {
+					return v
+				}
+			}
 		}
 	}
 	return ""
@@ -470,6 +528,8 @@ func session(host string, p proc, st stored, now int64) claude.Session {
 		Running: true, Harness: p.harness, PPID: p.ppid,
 	}
 	s.SessionID = s.ID
+	// agy has Remote Control of its own: started with it, the session is reachable
+	s.RC = p.harness == "agy" && slices.Contains(p.args, "--remote-control")
 	if s.Name == "" {
 		s.Name = filepath.Base(p.cwd)
 	}
