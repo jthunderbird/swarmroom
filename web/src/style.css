@@ -82,11 +82,15 @@ body{display:flex;flex-direction:column;height:100vh;height:100dvh}
 .item.cur{background:var(--active)}
 .item.cur::before{content:'';position:absolute;left:0;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--accent)}
 .item .st{margin-top:5px}
+.item .dotcol{display:flex;flex-direction:column;align-items:center;gap:4px;flex:none}
+.item .pinmark{width:12px;height:12px;display:block}
+.mi .pinmark{width:14px;height:14px;margin-right:8px;flex:none}
 .item .body{flex:1;min-width:0}
 .item .name{display:flex;align-items:center;gap:6px;font-weight:500;white-space:nowrap;overflow:hidden}
 .item .name span{overflow:hidden;text-overflow:ellipsis}
 .item .meta{color:var(--faint);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;gap:6px;align-items:center}
 .item .meta .ic{width:11px;height:11px}
+.item .meta .branch{flex:none}
 .item .right{display:flex;align-items:center;gap:4px;margin-top:1px}
 .item .hov{display:none}
 .item:hover .hov{display:flex}
@@ -354,6 +358,10 @@ body{display:flex;flex-direction:column;height:100vh;height:100dvh}
 /* popover, palette, modal, toast */
 #pop{position:fixed;z-index:50;min-width:230px;background:var(--elev);border-radius:10px;box-shadow:var(--shadow);padding:5px;display:none}
 #pop.show{display:block;animation:pop .12s ease}
+#pop .renamebox{display:flex;flex-direction:column;gap:6px;padding:6px}
+#pop .renamebox label{font-size:11.5px;color:var(--faint)}
+#pop .renamebox input{width:100%;box-sizing:border-box}
+#pop .rnacts{display:flex;gap:6px;justify-content:flex-end}
 @keyframes pop{from{opacity:0;transform:translateY(-4px) scale(.98)}}
 .mi{display:flex;align-items:center;gap:9px;width:100%;padding:7px 9px;border-radius:7px;text-align:left;color:var(--text)}
 .mi:hover,.mi.hl{background:var(--hover)}

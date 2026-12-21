@@ -53,6 +53,7 @@ type Server struct {
 	takeovers map[string]bool         // host|sessionId being taken over
 	harn      map[string]harness.Result
 	ocAt      map[string]time.Time // last OpenCode session list per host
+	branches  map[string]branchCache // git branch of each session folder, per remote host
 	kick      chan struct{}
 	uiMu      sync.Mutex
 	pwMu      sync.Mutex
@@ -80,7 +81,7 @@ func (s *Server) allHosts() []hosts.Host {
 
 // New builds a server and starts polling hosts.
 func New(cfg *config.Store, h *hive.Hive, p *pad.Pad) *Server {
-	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, tools: map[string][]usage.Tool{}, harn: map[string]harness.Result{}, ocAt: map[string]time.Time{}, takeovers: map[string]bool{}, passwords: map[string]string{}, kick: make(chan struct{}, 1)}
+	s := &Server{cfg: cfg, terms: term.NewManager(), hive: h, pad: p, snaps: map[string]claude.Snapshot{}, titlesAt: map[string]time.Time{}, tools: map[string][]usage.Tool{}, harn: map[string]harness.Result{}, ocAt: map[string]time.Time{}, branches: map[string]branchCache{}, takeovers: map[string]bool{}, passwords: map[string]string{}, kick: make(chan struct{}, 1)}
 	go s.pollLoop()
 	go s.toolsLoop()
 	return s
@@ -123,6 +124,7 @@ func (s *Server) pollLoop() {
 				if snap.Reachable {
 					snap.Sessions = append(snap.Sessions, s.probeHarnesses(h)...)
 					claude.SortSessions(snap.Sessions)
+					s.setBranches(h, snap.Sessions)
 				}
 				s.mu.Lock()
 				if titles && snap.Reachable {

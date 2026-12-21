@@ -1,7 +1,7 @@
 // Client for swarmroom's HTTP API.
 
 export interface Session {
-  host: string; id: string; sessionId: string; name: string; cwd: string;
+  host: string; id: string; sessionId: string; name: string; cwd: string; branch?: string;
   kind: 'background' | 'interactive' | string; status: string; state: string; waitingFor?: string;
   pid: number; startedAt: number; activity: number; rc: boolean; running: boolean;
   ui: 'working' | 'waiting' | 'idle' | 'stale' | 'failed' | 'loggedout' | 'offline';
