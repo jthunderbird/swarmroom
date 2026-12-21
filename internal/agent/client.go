@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/jthunderbird/swarmroom/internal/fsx"
 	"github.com/jthunderbird/swarmroom/internal/history"
+	replypkg "github.com/jthunderbird/swarmroom/internal/reply"
 	"github.com/jthunderbird/swarmroom/internal/usage"
 	"io"
 	"net"
@@ -190,6 +191,13 @@ func (c *Client) Harness(listOC bool) ([]byte, error) {
 	}
 	err := c.call(Req{Op: "harness", Force: listOC}, &r)
 	return []byte(r.Out), err
+}
+
+// Reply reads the latest answer in a conversation on the agent's computer (internal/reply).
+func (c *Client) Reply(harness, conversation, ocBin string) (replypkg.Reply, error) {
+	var r replypkg.Reply
+	err := c.call(Req{Op: "reply", Cmd: []string{harness, conversation, ocBin}}, &r)
+	return r, err
 }
 
 // Branches reads the git branch of each folder on the agent's computer (folders outside a

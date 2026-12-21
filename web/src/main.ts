@@ -7,6 +7,7 @@ import { FileBrowser } from './files';
 import { folderPicker } from './folderpick';
 import { BrowserView } from './browser';
 import { canDictate, Dictation, errorText, glue } from './voice';
+import { canTalk, Talk, type TalkState } from './talk';
 import { api, type HistoryEntry, type HostState, type Session, type State, type TermInfo } from './api';
 import { TermView, setAppKeys, lastDrag } from './termview';
 import { THEMES, type Kind, type Theme, applyTheme, byId, defaultFor } from './themes';
@@ -1047,7 +1048,7 @@ function headHTML(l: Leaf) {
     : `<button class="ptab" data-act="tab" data-leaf="${l.id}" data-i="${i}" title="${esc(tabTitleText(t))}">${named(t, tabLabel(t.v))}<span class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</span></button>`).join('')}</div>
     <button class="iconbtn tabmore" data-act="tabmore" data-leaf="${l.id}" title="All tabs in this pane" hidden>${ic('chev', 'sm')}</button>`;
   const mic = canDictate() && (l.v.k === 'session' || l.v.k === 'term')
-    ? `<button class="iconbtn" data-act="voice" data-leaf="${l.id}" title="Dictate a ${l.v.k === 'session' ? 'prompt' : 'command'}: speak, then Send">${ic('mic', 'sm')}</button><span class="asep"></span>` : '';
+    ? `<button class="iconbtn" data-act="voice" data-leaf="${l.id}" title="Dictate a ${l.v.k === 'session' ? 'prompt' : 'command'}: speak, then Send">${ic('mic', 'sm')}</button>${talkBtn(l)}<span class="asep"></span>` : '';
   return `${title}
     <div class="acts">${mic}
       <button class="iconbtn" data-act="split" data-dir="row" data-leaf="${l.id}" title="Split this pane right (Ctrl+\\)">${ic('right', 'sm')}</button>
@@ -1072,7 +1073,7 @@ function barHTML(l: Leaf) {
   const draft = ls.get(draftKey(l.v)) ?? '';
   return `<div class="keyrow">${KEYS.map(([k, t]) => `<button data-act="key" data-k="${k}" data-leaf="${l.id}">${t}</button>`).join('')}</div>
     <div class="cbar"><button class="cmsg${draft ? ' draft' : ''}" data-act="compose" data-leaf="${l.id}">${esc(draft ? draft.split('\n')[0] : l.v.k === 'session' ? `Message ${who}…` : 'Type a command…')}</button>
-    ${canDictate() ? `<button class="iconbtn" data-act="voice" data-leaf="${l.id}" title="Dictate">${ic('mic', 'sm')}</button>` : ''}
+    ${canDictate() ? `<button class="iconbtn" data-act="voice" data-leaf="${l.id}" title="Dictate">${ic('mic', 'sm')}</button>${talkBtn(l)}` : ''}
     <button class="iconbtn" data-act="rawkb" data-leaf="${l.id}" title="Type straight into the terminal">${ic('keyboard', 'sm')}</button></div>`;
 }
 const draftKey = (v: View) => 'swarmroom.draft.' + (v.k === 'session' ? v.host + '|' + v.id : v.k === 'term' ? v.id : '');
@@ -1091,6 +1092,70 @@ const rawKb = new WeakSet<TermView>();
 const tvOf = (lid: string) => { const l = findLeaf(lid); return l ? bodies.get(l.tid)?.tv : undefined; };
 const VOICE_LANGS: [string, string][] = [['', 'Same as the browser'], ['en-US', 'English (US)'], ['en-GB', 'English (UK)'], ['en-AU', 'English (Australia)'], ['es-ES', 'Spanish (Spain)'], ['es-MX', 'Spanish (Mexico)'], ['fr-FR', 'French'], ['de-DE', 'German'], ['it-IT', 'Italian'], ['pt-BR', 'Portuguese (Brazil)'], ['nl-NL', 'Dutch'], ['pl-PL', 'Polish'], ['ja-JP', 'Japanese'], ['ko-KR', 'Korean'], ['zh-CN', 'Chinese (Mandarin)'], ['hi-IN', 'Hindi']];
 const voiceLang = () => ls.get('swarmroom.voicelang') ?? '';
+// ---- voice conversation mode (talk.ts): one per pane, for the session it shows ----
+const talks = new Map<string, { talk: Talk; host: string; id: string; bar: HTMLElement }>();
+const talkOver = () => ls.get('swarmroom.talkover') === '1';
+const TALK_WORD: Record<TalkState, string> = { listening: 'Listening…', sending: 'Sending…', waiting: 'Working…', speaking: 'Speaking', asking: 'Your answer?', off: '' };
+function talkBtn(l: Leaf) {
+  if (l.v.k !== 'session' || !canTalk()) return '';
+  const on = talks.get(l.id);
+  return `<button class="iconbtn talkbtn${on ? ' on ' + on.talk.state : ''}" data-act="talk" data-leaf="${l.id}" title="${on ? 'Voice conversation on: tap to interrupt or send now' : 'Voice conversation: talk to this session hands-free, and hear its answers'}">${ic('talk', 'sm')}</button>`;
+}
+function startTalk(lid: string) {
+  const l = findLeaf(lid);
+  if (!l || l.v.k !== 'session') return;
+  const { host, id } = l.v;
+  const s = findSession(host, id);
+  if (!s) return;
+  const bar = document.createElement('div');
+  bar.className = 'talkbar';
+  bar.innerHTML = `<span class="tdot"></span><div class="tt"><b></b><small></small></div><button class="btn sm ghost" data-t="tap"></button><button class="btn sm" data-t="end">End</button>`;
+  document.body.append(bar);
+  const t = new Talk({
+    ui: () => findSession(host, id)?.ui ?? '',
+    submit: text => tvOf(lid)?.submit(text),
+    keys: k => tvOf(lid)?.keys(k),
+    screen: () => {
+      const tv = tvOf(lid);
+      if (!tv) return [];
+      const b = tv.term.buffer.active, rows: string[] = [];
+      for (let i = 0; i < tv.term.rows; i++) rows.push(b.getLine(b.viewportY + i)?.translateToString(true) ?? '');
+      return rows;
+    },
+    reply: () => api.reply(host, id),
+    lang: voiceLang(),
+    bargeIn: talkOver(),
+    onState: (st, heard) => {
+      if (st === 'off') { bar.remove(); talks.delete(lid); refreshPanes(); return; }
+      bar.dataset.st = st;
+      $('b', bar)!.textContent = TALK_WORD[st] + (st === 'listening' || st === 'asking' ? '' : ' · ' + (findSession(host, id)?.name ?? ''));
+      $('small', bar)!.textContent = heard;
+      const tap = $<HTMLElement>('[data-t="tap"]', bar)!;
+      tap.textContent = st === 'speaking' ? 'Interrupt' : st === 'listening' || st === 'asking' ? 'Send now' : '';
+      tap.hidden = !tap.textContent;
+      placeTalk(lid, bar);
+      const b = $(`.talkbtn[data-leaf="${CSS.escape(lid)}"]`);
+      if (b) b.className = `iconbtn talkbtn on ${st}`;
+    },
+    onError: msg => toast(esc(msg), 'err'),
+  });
+  bar.onclick = e => {
+    const a = (e.target as HTMLElement).closest<HTMLElement>('[data-t]')?.dataset.t;
+    if (a === 'end') t.stop();
+    if (a === 'tap') t.tap();
+  };
+  talks.set(lid, { talk: t, host, id, bar });
+  refreshPanes();
+  void t.start();
+}
+/** The bar floats over the bottom of its pane (the whole width on a phone). */
+function placeTalk(lid: string, bar: HTMLElement) {
+  if (isPhone()) { Object.assign(bar.style, { left: '8px', right: '8px', width: 'auto', bottom: '120px' }); return; }
+  const r = $(`.pane[data-leaf="${CSS.escape(lid)}"]`)?.getBoundingClientRect();
+  if (!r) return;
+  const w = Math.min(Math.max(r.width - 24, 300), 640);
+  Object.assign(bar.style, { left: Math.max(8, r.left + (r.width - w) / 2) + 'px', width: w + 'px', bottom: Math.max(8, innerHeight - r.bottom + 12) + 'px' });
+}
 function compose(lid: string, voice = false) {
   const l = findLeaf(lid);
   if (!l || (l.v.k !== 'session' && l.v.k !== 'term')) return;
@@ -1760,7 +1825,8 @@ function settings() {
     <div class="toggle"><div class="t"><b>${ic('laptop', 'sm')} Layout on this device</b><small>Automatic: the phone layout (one pane at a time, a text box for prompts) on a window 767 px wide or less.</small></div>
       <div class="seg" id="stView">${(['auto', 'phone', 'desktop'] as ViewMode[]).map(m => `<button data-vm="${m}" class="${viewMode === m ? 'on' : ''}">${m === 'auto' ? 'Automatic' : m === 'phone' ? 'Phone' : 'Desktop'}</button>`).join('')}</div></div>
     ${canDictate() ? `<div class="toggle"><div class="t"><b>${ic('mic', 'sm')} Dictation language</b><small>For the microphone button on this device. The browser turns speech into text with its own speech service (Google in Chrome, Microsoft in Edge, Apple in Safari).</small></div>
-      <select id="stVoice">${VOICE_LANGS.map(([c, n]) => `<option value="${c}"${voiceLang() === c ? ' selected' : ''}>${n}</option>`).join('')}</select></div>` : ''}
+      <select id="stVoice">${VOICE_LANGS.map(([c, n]) => `<option value="${c}"${voiceLang() === c ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
+    <div class="toggle"><div class="t"><b>${ic('talk', 'sm')} Talk over replies</b><small>In a voice conversation, speaking while an answer is read stops it. Use with headphones or car audio only: through a speaker the microphone hears the answer and stops it by itself.</small></div><button class="sw ${talkOver() ? 'on' : ''}" id="stTalkOver"></button></div>` : ''}
     <div class="toggle"><div class="t"><b>${ic('rc', 'sm')} Remote Control for new sessions</b><small>Default on. Each new session can still opt out.</small></div><button class="sw ${rc ? 'on' : ''}" id="stRc"></button></div>
     <div class="toggle"><div class="t"><b>${ic('hive', 'sm')} Hivewire</b><small>${S?.hivewire.running ? 'Built in and running.' : esc(S?.hivewire.error || 'Not running.')}</small></div></div>
     <div class="toggle"><div class="t"><b>${ic('pad', 'sm')} Promptpad</b><small>${S?.pad.version ? 'Built in, version ' + esc(S.pad.version) + '. Follows the swarmroom theme.' : esc(S?.pad.error || 'Downloading…')}</small></div></div>
@@ -1768,6 +1834,8 @@ function settings() {
   </div><footer><button class="btn primary" data-close>Done</button></footer></div>`);
   const sv = $<HTMLSelectElement>('#stVoice');
   if (sv) sv.onchange = () => ls.set('swarmroom.voicelang', sv.value);
+  const sto = $<HTMLElement>('#stTalkOver');
+  if (sto) sto.onclick = () => { const on = !talkOver(); ls.set('swarmroom.talkover', on ? '1' : '0'); sto.classList.toggle('on', on); };
   $('#stView')!.onclick = e => {
     const m = (e.target as HTMLElement).closest<HTMLElement>('[data-vm]')?.dataset.vm as ViewMode | undefined;
     if (!m) return;
@@ -2000,6 +2068,7 @@ document.addEventListener('click', async e => {
     case 'hmenu': e.stopPropagation(); hostMenu(t, id); break;
     case 'home': switchTo('home'); break;
     case 'voice': if (!document.querySelector('.composer')) compose(t.dataset.leaf!, true); break;
+    case 'talk': { const x = talks.get(t.dataset.leaf!); if (x) x.talk.tap(); else startTalk(t.dataset.leaf!); break; }
     case 'older': {
       if (target.closest('[data-act="olderrefresh"]')) break;
       const o = olderOf(t.dataset.host!);

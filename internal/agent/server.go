@@ -23,6 +23,7 @@ import (
 	"github.com/jthunderbird/swarmroom/internal/harness"
 	"github.com/jthunderbird/swarmroom/internal/history"
 	"github.com/jthunderbird/swarmroom/internal/hosts"
+	replypkg "github.com/jthunderbird/swarmroom/internal/reply"
 	"github.com/jthunderbird/swarmroom/internal/usage"
 	"io"
 	"log"
@@ -449,6 +450,16 @@ func (a *agent) serveStream(st net.Conn) {
 	case "harness":
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		reply(st, map[string]any{"out": string(harness.Gather(ctx, r.Force))})
+		cancel()
+	case "reply":
+		// Cmd: harness, conversation id, OpenCode's program
+		if len(r.Cmd) != 3 {
+			replyErr(st, errors.New("reply needs the harness, the conversation and OpenCode's program"))
+			break
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		home, _ := os.UserHomeDir()
+		reply(st, replypkg.Latest(ctx, home, r.Cmd[0], r.Cmd[1], r.Cmd[2]))
 		cancel()
 	case "branches":
 		reply(st, map[string]any{"branches": gitbranch.Many(r.Dirs)})
