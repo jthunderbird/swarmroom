@@ -564,3 +564,15 @@ body.dragging .bw-view{pointer-events:none}
 .fpick .fprow .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fpick .fpic{color:var(--faint);font-size:10px}
 .fpick .fpnote{padding:6px 8px;color:var(--faint);font-size:12px}
+
+/* voice conversation */
+.talkbtn.on{color:var(--accent);background:var(--active)}
+.talkbtn.on.listening,.talkbtn.on.asking{color:var(--ok)}
+.talkbar{position:fixed;z-index:40;display:flex;align-items:center;gap:10px;padding:9px 12px;background:var(--elev);border-radius:12px;box-shadow:var(--shadow)}
+.talkbar .tt{flex:1;min-width:0;display:flex;flex-direction:column}
+.talkbar .tt b{font-size:13px}
+.talkbar .tt small{color:var(--faint);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.talkbar .tdot{width:10px;height:10px;border-radius:50%;background:var(--faint);flex:none}
+.talkbar[data-st="listening"] .tdot,.talkbar[data-st="asking"] .tdot{background:var(--ok);animation:blink 1.2s ease-in-out infinite}
+.talkbar[data-st="speaking"] .tdot{background:var(--accent);animation:blink .8s ease-in-out infinite}
+.talkbar[data-st="waiting"] .tdot,.talkbar[data-st="sending"] .tdot{background:var(--warn,#e0a030)}

@@ -52,7 +52,7 @@ type Server struct {
 	tools     map[string][]usage.Tool // per host: coding tools installed there and their plan usage
 	takeovers map[string]bool         // host|sessionId being taken over
 	harn      map[string]harness.Result
-	ocAt      map[string]time.Time // last OpenCode session list per host
+	ocAt      map[string]time.Time   // last OpenCode session list per host
 	branches  map[string]branchCache // git branch of each session folder, per remote host
 	kick      chan struct{}
 	uiMu      sync.Mutex
@@ -224,6 +224,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/history", s.history)
 	mux.HandleFunc("POST /api/history/resume", s.resumeHistory)
 	mux.HandleFunc("POST /api/sessions/rc", s.remoteControl)
+	mux.HandleFunc("GET /api/sessions/reply", s.sessionReply)
 	mux.HandleFunc("GET /api/fs/list", s.fsList)
 	mux.HandleFunc("POST /api/fs/op", s.fsOp)
 	mux.HandleFunc("GET /api/fs/get", s.fsGet)

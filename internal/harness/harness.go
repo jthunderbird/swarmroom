@@ -234,6 +234,9 @@ type Result struct {
 	ocBin    string // a running OpenCode's program, to ask its service about permission requests
 }
 
+// OpenCodeBin is the program of a running OpenCode, when the last probe saw one.
+func (r Result) OpenCodeBin() string { return r.ocBin }
+
 // Gatherer collects Gather's output on a host (through its agent).
 type Gatherer func(ctx context.Context, listOC bool) ([]byte, error)
 

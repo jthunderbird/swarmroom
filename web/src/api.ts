@@ -52,6 +52,7 @@ export const api = {
   history: (host: string) => call<{ entries: HistoryEntry[] }>('GET', '/api/history?host=' + encodeURIComponent(host)),
   resumeHistory: (b: { host: string; tool: string; id: string; cwd: string; name: string }) => call<{ id: string; term: string }>('POST', '/api/history/resume', b),
   takeOver: (host: string, sessionId: string, force = false, rc = false) => call<{ id: string; term?: string }>('POST', '/api/sessions/takeover', { host, sessionId, force, rc }),
+  reply: (host: string, id: string) => call<{ text: string; key: string }>('GET', `/api/sessions/reply?host=${encodeURIComponent(host)}&id=${encodeURIComponent(id)}`),
   remoteControl: (host: string, sessionId: string) => call('POST', '/api/sessions/rc', { host, sessionId }),
   action: (host: string, id: string, verb: 'stop' | 'respawn' | 'rm') => call('POST', '/api/sessions/action', { host, id, verb }),
   newTerm: (b: { host: string; kind: 'shell' | 'attach'; cwd?: string; session?: string; cols?: number; rows?: number }) =>
