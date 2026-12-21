@@ -22,7 +22,8 @@ type View =
   | { k: 'empty'; from?: { host: string; id: string } };
 // A pane (leaf) holds one or more tabs; v is the tab shown. Each tab keeps its own body (terminal,
 // page) while another tab is shown, so switching tabs is instant and nothing reloads.
-interface Tab { id: string; v: View }
+// name: what the user renamed the tab to (not for a session, which shows the session's name)
+interface Tab { id: string; v: View; name?: string }
 class Leaf {
   readonly t = 'leaf' as const;
   id: string;
@@ -34,7 +35,11 @@ class Leaf {
     this.cur = Math.min(Math.max(0, cur), this.tabs.length - 1);
   }
   get v(): View { return this.tabs[this.cur].v; }
-  set v(x: View) { this.tabs[this.cur].v = x; }
+  set v(x: View) {
+    const t = this.tabs[this.cur];
+    if (t.v.k !== x.k) delete t.name; // a custom name belongs to what the tab showed
+    t.v = x;
+  }
   /** The shown tab's id: bodies are kept per tab. */
   get tid(): string { return this.tabs[this.cur].id; }
   toJSON() { return { t: this.t, id: this.id, tabs: this.tabs, cur: this.cur }; }
@@ -149,7 +154,7 @@ function save() {
   stash();
   if (!uiLoaded) return;
   clearTimeout(saveT);
-  saveT = window.setTimeout(() => { void fetch('api/ui', { method: 'PUT', body: JSON.stringify({ v: 1, workspaces }) }).catch(() => {}); }, 400);
+  saveT = window.setTimeout(() => { void fetch('api/ui', { method: 'PUT', body: JSON.stringify({ v: 1, workspaces, pins }) }).catch(() => {}); }, 400);
 }
 async function loadUI() {
   try {
@@ -157,6 +162,7 @@ async function loadUI() {
     if (j && j.v === 1 && j.workspaces) {
       workspaces = j.workspaces;
       for (const w of Object.values(workspaces)) w.layout = hydrate(w.layout);
+      if (Array.isArray(j.pins)) pins = j.pins;
     }
   } catch { /* start fresh */ }
   uiLoaded = true;
@@ -303,6 +309,8 @@ function wsHost(): string | undefined {
 const stateText = (s: Session) => LABEL[s.ui] + (s.background === 'shell' ? ': a command is still running' : s.background === 'subagent' ? ': a subagent is still running' : '');
 const LABEL: Record<string, string> = { working: 'Working', waiting: 'Needs you', idle: 'Idle', stale: 'Stale', failed: 'Failed', loggedout: 'Logged out', offline: 'Host offline' };
 const base = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+// a branch name in a session row: at most 15 characters, the full name on hover
+const clipBranch = (b: string) => b.length > 15 ? b.slice(0, 14) + '…' : b;
 function ago(ms: number) {
   const s = Math.max(0, (Date.now() - ms) / 1000);
   if (s < 60) return 'now';
@@ -349,10 +357,10 @@ function sessionItem(s: Session) {
   const badge = act ? `<span class="badge working hideonhover"><span class="spinner"></span> ${act.verb === 'respawn' ? 'Respawning' : act.verb === 'rm' ? 'Removing' : 'Stopping'}</span>`
     : s.ui === 'idle' || s.ui === 'working' ? '' : `<span class="badge ${s.ui} hideonhover">${LABEL[s.ui]}</span>`;
   return `<div class="item ${cur ? 'cur' : ''} ${dim ? 'dim' : ''}" data-act="open" data-host="${esc(s.host)}" data-id="${esc(s.id)}" title="${esc(s.name)} · ${esc(s.cwd)}">
-    <span class="sdot st ${s.ui}" title="${esc(stateText(s))}"></span>
+    <span class="dotcol"><span class="sdot st ${s.ui}" title="${esc(stateText(s))}"></span>${pinOf(s) ? PIN_SVG : ''}</span>
     <div class="body">
       <div class="name">${toolMark(s)}<span>${esc(s.name)}</span></div>
-      <div class="line2"><div class="meta">${ic('folder')}${esc(base(s.cwd))}<span>·</span><span title="last activity">${ago(s.activity || s.startedAt)}</span></div>${rcPill(s)}</div>
+      <div class="line2"><div class="meta">${ic('folder')}${esc(base(s.cwd))}${s.branch ? `<span>·</span><span class="branch" title="branch ${esc(s.branch)}">${esc(clipBranch(s.branch))}</span>` : ''}<span>·</span><span title="last activity">${ago(s.activity || s.startedAt)}</span></div>${rcPill(s)}</div>
     </div>
     <div class="right">${badge}
       <span class="hov"><button class="iconbtn" style="width:22px;height:22px" data-act="side" data-host="${esc(s.host)}" data-id="${esc(s.id)}" title="Open to the side">${ic('right', 'sm')}</button>
@@ -378,9 +386,60 @@ function hostHead(h: HostState) {
     <button class="iconbtn add" data-act="newsession" data-host="${esc(h.id)}" title="New session on ${esc(h.name)}">${ic('plus', 'xs')}</button>
     <button class="iconbtn add" data-act="hmenu" data-id="${esc(h.id)}" title="Host actions">${ic('more', 'xs')}</button></div>`;
 }
+// ---- pinned sessions: kept at the top of their host, running or not ----
+// A pin is a conversation (a Claude session id, or a harness's own conversation id) on a host.
+// It remembers the name, folder and tool, so a stopped one still shows and can be resumed.
+interface Pin { host: string; id: string; tool: HistoryEntry['tool']; name: string; cwd: string; at: number }
+let pins: Pin[] = [];
+const convOf = (s: Session) => s.harness ? s.conversation ?? '' : s.sessionId;
+const pinOf = (s: Session) => { const c = convOf(s); return c ? pins.find(p => p.host === s.host && p.id === c) : undefined; };
+const PIN_SVG = `<svg class="pinmark" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 9.2v5.3" stroke="#9aa3ad" stroke-width="1.6" stroke-linecap="round"/><path d="M5 2.2h6l-.9 3.3 2.2 2.4c.3.4 0 1-.5 1H4.2c-.5 0-.8-.6-.5-1l2.2-2.4z" fill="#ef4f6b"/><ellipse cx="7" cy="3.6" rx="1.1" ry=".7" fill="#ffb3c0"/></svg>`;
+function togglePin(host: string, e: { id: string; tool: Pin['tool']; name: string; cwd: string }) {
+  const i = pins.findIndex(p => p.host === host && p.id === e.id);
+  if (i >= 0) pins.splice(i, 1);
+  else pins.push({ host, id: e.id, tool: e.tool, name: e.name, cwd: e.cwd, at: Date.now() });
+  save();
+  renderSide();
+}
+/** A host's rows: pinned conversations first, in pin order (a stopped one as its own row), then the rest. */
+function hostItems(h: HostState) {
+  const rest = [...h.sessions], out: string[] = [];
+  let changed = false;
+  for (const p of pins.filter(p => p.host === h.id)) {
+    const i = rest.findIndex(s => convOf(s) === p.id);
+    if (i >= 0) {
+      const s = rest.splice(i, 1)[0];
+      if (s.name !== p.name || s.cwd !== p.cwd) { p.name = s.name; p.cwd = s.cwd; changed = true; }
+      out.push(sessionItem(s));
+    } else if (h.polled && h.reachable) out.push(pinnedItem(p));
+  }
+  if (changed) save();
+  return out.join('') + rest.map(sessionItem).join('');
+}
+/** A pinned conversation that is not running: click to resume it. */
+function pinnedItem(p: Pin) {
+  return `<div class="item dim pinned" data-act="pinresume" data-host="${esc(p.host)}" data-id="${esc(p.id)}" title="${esc(p.name)} · ${esc(p.cwd)} · not running: click to resume">
+    <span class="dotcol"><span class="sdot st stale" title="Not running"></span>${PIN_SVG}</span>
+    <div class="body">
+      <div class="name"><span class="toolmark" title="${esc(HARNESS[p.tool])}">${logo(p.tool)}</span><span>${esc(p.name)}</span></div>
+      <div class="line2"><div class="meta">${ic('folder')}${esc(base(p.cwd))}<span>·</span><span>not running</span></div></div>
+    </div>
+    <div class="right"><span class="hov"><button class="iconbtn" style="width:22px;height:22px" data-act="pinmenu" data-host="${esc(p.host)}" data-id="${esc(p.id)}" title="More">${ic('more', 'sm')}</button></span></div>
+  </div>`;
+}
+function pinMenu(btn: Element, host: string, id: string) {
+  const p = pins.find(x => x.host === host && x.id === id);
+  if (!p) return;
+  openPop(btn, `<button class="mi" data-pact="resume">${ic('refresh')}Resume in swarmroom<small>${esc(resumeCmd(p))}</small></button>
+    <button class="mi" data-pact="unpin">${PIN_SVG}Unpin</button>`, 'left', b => {
+    closePop();
+    if (b.dataset.pact === 'resume') void resumeOlder(host, { ...p, at: p.at });
+    if (b.dataset.pact === 'unpin') togglePin(host, p);
+  });
+}
 function hostBlock(h: HostState) {
   return `<div class="host ${closedHosts.has(h.id) ? 'closed' : ''}">${hostHead(h)}
-    <div class="items">${h.sessions.map(sessionItem).join('') || `<div class="none"${h.errorDetail ? ` title="${esc(h.errorDetail)}"` : ''}>${h.polled ? (h.reachable ? 'No sessions' : esc(h.error || 'unreachable') + (h.errorDetail && h.errorDetail !== h.error ? ' <span class="more">(hover for details)</span>' : '')) : 'Checking…'}</div>`}
+    <div class="items">${hostItems(h) || `<div class="none"${h.errorDetail ? ` title="${esc(h.errorDetail)}"` : ''}>${h.polled ? (h.reachable ? 'No sessions' : esc(h.error || 'unreachable') + (h.errorDetail && h.errorDetail !== h.error ? ' <span class="more">(hover for details)</span>' : '')) : 'Checking…'}</div>`}
     ${h.reachable && !h.noClaude || (h.tools ?? []).length ? olderBlock(h) : ''}</div></div>`;
 }
 
@@ -412,7 +471,7 @@ function olderBlock(h: HostState) {
   const o = olderOf(h.id);
   // a session that runs again (resumed here or elsewhere) leaves the list
   const listed = new Set(h.sessions.flatMap(s => [s.sessionId, s.conversation ?? '']));
-  const all = o.entries.filter(e => !listed.has(e.id));
+  const all = o.entries.filter(e => !listed.has(e.id) && !pins.some(p => p.host === h.id && p.id === e.id));
   const q = o.q.trim().toLowerCase();
   const shown = q ? all.filter(e => (e.name + ' ' + e.cwd + ' ' + HARNESS[e.tool]).toLowerCase().includes(q)) : all;
   const head = `<div class="older-h" data-act="older" data-host="${esc(h.id)}" title="Conversations on ${esc(h.name)} that no longer run: pick one to resume it here">
@@ -437,9 +496,11 @@ function olderMenu(btn: Element, host: string, id: string) {
     <div class="older-info"><b>${esc(e.name)}</b><small>${esc(HARNESS[e.tool])} on ${esc(h?.name ?? host)} · last active ${ago(e.at)}</small><small class="path">${esc(e.cwd)}</small></div>
     <div class="msep"></div>
     ${e.folderGone ? `<div class="older-info"><small>Its folder no longer exists on ${esc(h?.name ?? host)}, so it cannot be resumed there.</small></div>`
-      : `<button class="mi" data-pact="resume">${ic('refresh')}Resume in swarmroom<small>${esc(resumeCmd(e))}</small></button>`}`, 'left', async b => {
+      : `<button class="mi" data-pact="resume">${ic('refresh')}Resume in swarmroom<small>${esc(resumeCmd(e))}</small></button>`}
+    <button class="mi" data-pact="pin">${PIN_SVG}Pin to the top of ${esc(h?.name ?? host)}</button>`, 'left', async b => {
     closePop();
     if (b.dataset.pact === 'resume') await resumeOlder(host, e);
+    if (b.dataset.pact === 'pin') togglePin(host, e);
   });
 }
 const resumeCmd = (e: HistoryEntry) => ({ claude: 'claude --resume', codex: 'codex resume', opencode: 'opencode -s', omp: 'omp -r', agy: 'agy --resume' } as Record<string, string>)[e.tool] ?? '';
@@ -964,21 +1025,26 @@ function tabLabel(v: View) {
   if (v.k === 'hive') return `${ic('hive', 'k-hive')}<b>Hivewire</b>`;
   return `${ic('layout')}<b>New tab</b>`;
 }
+/** A tab's label or title with the name the user gave it (the first <b> is the name). */
+function named(t: Tab, html: string) {
+  return t.name && t.v.k !== 'session' ? html.replace(/<b>[\s\S]*?<\/b>/, `<b>${esc(t.name)}</b>`) : html;
+}
+const curTab = (l: Leaf) => l.tabs[l.cur];
 function headHTML(l: Leaf) {
   if (isPhone()) {
     const ls2 = leaves();
     const sw = ls2.length > 1 ? `<div class="ttl pswitch">${ls2.map(x => x.id === l.id
-      ? `<span class="ptab on">${viewTitle(x.v, x)}</span>`
-      : `<button class="ptab" data-act="phonepane" data-leaf="${x.id}">${tabLabel(x.v)}</button>`).join('')}</div>` : `<div class="ttl">${viewTitle(l.v, l)}</div>`;
+      ? `<span class="ptab on">${named(curTab(x), viewTitle(x.v, x))}</span>`
+      : `<button class="ptab" data-act="phonepane" data-leaf="${x.id}">${named(curTab(x), tabLabel(x.v))}</button>`).join('')}</div>` : `<div class="ttl" data-leaf="${l.id}" data-i="${l.cur}">${named(curTab(l), viewTitle(l.v, l))}</div>`;
     return `${sw}
     <div class="acts">
       <button class="splitbtn" data-act="splitmenu" data-leaf="${l.id}" title="Open another pane: a terminal, files, Promptpad or another session">${ic('plus', 'sm')}${ic('chev', 'xs')}</button>
       <button class="iconbtn" data-act="${l.tabs.length > 1 ? 'closetab' : 'close'}" data-leaf="${l.id}" data-i="${l.cur}" title="Close">${ic('x', 'sm')}</button>
     </div>`;
   }
-  const title = l.tabs.length < 2 ? `<div class="ttl">${viewTitle(l.v, l)}</div>` : `<div class="ttl ptabs">${l.tabs.map((t, i) => i === l.cur
-    ? `<span class="ptab on" title="${esc(tabTitleText(t.v))}">${viewTitle(t.v, l)}<button class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</button></span>`
-    : `<button class="ptab" data-act="tab" data-leaf="${l.id}" data-i="${i}" title="${esc(tabTitleText(t.v))}">${tabLabel(t.v)}<span class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</span></button>`).join('')}</div>
+  const title = l.tabs.length < 2 ? `<div class="ttl" data-leaf="${l.id}" data-i="0">${named(curTab(l), viewTitle(l.v, l))}</div>` : `<div class="ttl ptabs">${l.tabs.map((t, i) => i === l.cur
+    ? `<span class="ptab on" data-leaf="${l.id}" data-i="${i}" title="${esc(tabTitleText(t))}">${named(t, viewTitle(t.v, l))}<button class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</button></span>`
+    : `<button class="ptab" data-act="tab" data-leaf="${l.id}" data-i="${i}" title="${esc(tabTitleText(t))}">${named(t, tabLabel(t.v))}<span class="tx" data-act="closetab" data-leaf="${l.id}" data-i="${i}" title="Close this tab">${ic('x', 'xs')}</span></button>`).join('')}</div>
     <button class="iconbtn tabmore" data-act="tabmore" data-leaf="${l.id}" title="All tabs in this pane" hidden>${ic('chev', 'sm')}</button>`;
   const mic = canDictate() && (l.v.k === 'session' || l.v.k === 'term')
     ? `<button class="iconbtn" data-act="voice" data-leaf="${l.id}" title="Dictate a ${l.v.k === 'session' ? 'prompt' : 'command'}: speak, then Send">${ic('mic', 'sm')}</button><span class="asep"></span>` : '';
@@ -994,9 +1060,9 @@ function headHTML(l: Leaf) {
 }
 
 // ================= stage =================
-function tabTitleText(v: View) {
+function tabTitleText(t: Tab) {
   const d = document.createElement('div');
-  d.innerHTML = tabLabel(v);
+  d.innerHTML = named(t, tabLabel(t.v));
   return d.textContent ?? '';
 }
 /** On a phone, under a session or terminal: the key row and the composer bar. */
@@ -1355,7 +1421,7 @@ const closePop = () => $('#pop')!.classList.remove('show');
 function tabMenu(btn: Element, lid: string) {
   const l = findLeaf(lid);
   if (!l) return;
-  openPop(btn, l.tabs.map((t, i) => `<button class="mi${i === l.cur ? ' on' : ''}" data-pact="t" data-i="${i}">${tabLabel(t.v)}</button>`).join(''), 'right', (b) => {
+  openPop(btn, l.tabs.map((t, i) => `<button class="mi${i === l.cur ? ' on' : ''}" data-pact="t" data-i="${i}">${named(t, tabLabel(t.v))}</button>`).join(''), 'right', (b) => {
     closePop();
     showTab(lid, +b.dataset.i!);
   });
@@ -1435,6 +1501,7 @@ function sessionMenu(btn: Element, host: string, id: string) {
     <button class="mi" data-pact="hive"><span style="color:var(--hive)">${ic('hive')}</span>Hivewire for this session</button>
     <button class="mi" data-pact="term">${ic('term')}Terminal in ${esc(base(s.cwd))}</button>
     ${!s.harness && !s.rc && s.ui !== 'offline' ? `<button class="mi" data-pact="rc">${ic('rc')}Turn on Remote Control</button>` : ''}
+    ${convOf(s) ? `<button class="mi" data-pact="pin">${PIN_SVG}${pinOf(s) ? 'Unpin' : 'Pin to the top'}</button>` : ''}
     ${s.kind === 'background' ? `<div class="msep"></div>
     ${s.running ? `<button class="mi" data-pact="stop">${ic('stop')}Stop<small>claude stop</small></button>` : `<button class="mi" data-pact="respawn">${ic('refresh')}Respawn<small>claude respawn</small></button>`}
     ${s.running ? '' : `<button class="mi danger" data-pact="rm">${ic('x')}Remove<small>claude rm</small></button>`}` : ''}`, 'left', async b => {
@@ -1446,6 +1513,7 @@ function sessionMenu(btn: Element, host: string, id: string) {
     if (a === 'term') { const t = await openShell(host, s.cwd); if (t) splitLeaf(focus, 'col', { k: 'term', id: t.id }); }
     if (a === 'stop' || a === 'respawn' || a === 'rm') sessionAction(host, s.id, a);
     if (a === 'rc') void turnOnRC(host, s.id);
+    if (a === 'pin') togglePin(host, { id: convOf(s), tool: (s.harness || 'claude') as Pin['tool'], name: s.name, cwd: s.cwd });
   });
 }
 /** Turn Remote Control on for a session: typed into its terminal when swarmroom already holds it,
@@ -1872,6 +1940,37 @@ document.addEventListener('input', e => {
   olderOf(i.dataset.host!).q = i.value;
   renderSide();
 });
+// Right-click a tab (or a one-tab pane's title) to rename it. A session's tab shows the
+// session's name, so it has none.
+document.addEventListener('contextmenu', e => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>('.pane .ttl[data-i], .pane .ptab[data-i]');
+  if (!el) return;
+  const l = findLeaf(el.dataset.leaf!), t = l?.tabs[+el.dataset.i!];
+  if (!l || !t || t.v.k === 'session') return;
+  e.preventDefault();
+  renameTab(el, l, t);
+});
+function renameTab(anchor: HTMLElement, l: Leaf, t: Tab) {
+  const auto = (() => { const d = document.createElement('div'); d.innerHTML = tabLabel(t.v); return d.querySelector('b')?.textContent ?? ''; })();
+  openPop(anchor, `<div class="renamebox"><label>Tab name</label><input class="input" id="tabName" maxlength="60" placeholder="${esc(auto)}" value="${esc(t.name ?? auto)}">
+    <div class="rnacts">${t.name ? `<button class="btn sm ghost" data-pact="reset">Use “${esc(auto)}”</button>` : ''}<button class="btn sm" data-pact="ok">Rename</button></div></div>`, 'left', b => {
+    if (b.dataset.pact === 'reset') set('');
+    if (b.dataset.pact === 'ok') set($<HTMLInputElement>('#tabName')!.value);
+  });
+  const inp = $<HTMLInputElement>('#tabName')!;
+  inp.focus(); inp.select();
+  inp.onkeydown = ev => {
+    if (ev.key === 'Enter') { ev.preventDefault(); set(inp.value); }
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closePop(); }
+  };
+  function set(v: string) {
+    v = v.trim();
+    if (v && v !== auto) t.name = v; else delete t.name;
+    closePop();
+    save();
+    renderStage();
+  }
+}
 // A press in a pane makes it the focused one. On the press, not the click: a terminal that redraws
 // the row under the pointer between press and release (a harness's spinner or status line, its
 // answer to a mouse report, a resize) leaves the browser no element to send the click to.
@@ -1882,7 +1981,7 @@ document.addEventListener('pointerdown', e => {
 }, true);
 document.addEventListener('click', async e => {
   const target = e.target as HTMLElement;
-  if (!target.closest('#pop') && !target.closest('[data-act="splitmenu"],[data-act="smenu"],[data-act="hmenu"],[data-act="olderpick"]')) closePop();
+  if (!target.closest('#pop') && !target.closest('[data-act="splitmenu"],[data-act="smenu"],[data-act="pinmenu"],[data-act="hmenu"],[data-act="olderpick"]')) closePop();
   if (target.id === 'veil') return closeVeil();
   const pane = target.closest<HTMLElement>('.pane');
   if (pane && !target.closest('[data-act="close"]')) setFocus(pane.dataset.leaf!); // a keyboard or scripted click
@@ -1890,11 +1989,13 @@ document.addEventListener('click', async e => {
   if (!t) return;
   const a = t.dataset.act!, id = t.dataset.id!, host = t.dataset.host!;
   if (t.tagName === 'A') e.preventDefault();
-  if (t.closest('#side') && !['drawer', 'togglehost', 'smenu', 'hmenu', 'theme', 'older', 'olderrefresh', 'olderpick'].includes(a)) document.body.classList.remove('drawer');
+  if (t.closest('#side') && !['drawer', 'togglehost', 'smenu', 'pinmenu', 'hmenu', 'theme', 'older', 'olderrefresh', 'olderpick'].includes(a)) document.body.classList.remove('drawer');
   switch (a) {
     case 'open': if (target.closest('[data-act="side"],[data-act="smenu"],[data-act="rcon"]')) return; showIn({ k: 'session', host, id }); break;
     case 'side': e.stopPropagation(); showIn({ k: 'session', host, id }, 'right'); break;
     case 'smenu': e.stopPropagation(); sessionMenu(t, host, id); break;
+    case 'pinmenu': e.stopPropagation(); pinMenu(t, host, id); break;
+    case 'pinresume': { const p = pins.find(x => x.host === host && x.id === id); if (p) void resumeOlder(host, { ...p }); break; }
     case 'rcon': e.stopPropagation(); void turnOnRC(host, id); break;
     case 'hmenu': e.stopPropagation(); hostMenu(t, id); break;
     case 'home': switchTo('home'); break;

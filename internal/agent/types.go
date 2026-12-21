@@ -16,7 +16,7 @@ var LeakedEnv = map[string]bool{
 
 // Req is the first line of every stream.
 type Req struct {
-	// Op: hello | ls | start | attach | resize | kill | snap | run | http | tools | history | harness | fsls | fsop | fsget | fsput | upgrade | shutdown
+	// Op: hello | ls | start | attach | resize | kill | snap | run | http | tools | history | harness | branches | fsls | fsop | fsget | fsput | upgrade | shutdown
 	Op      string            `json:"op"`
 	ID      string            `json:"id,omitempty"`
 	Cmd     []string          `json:"cmd,omitempty"`
@@ -29,10 +29,11 @@ type Req struct {
 	Timeout int               `json:"timeout,omitempty"` // run: seconds
 	Stdin   string            `json:"stdin,omitempty"`   // run
 	// File browser (fsls fsop fsget fsput): Dir is the path, To the new path of a rename.
-	To        string `json:"to,omitempty"`
-	Size      int64  `json:"size,omitempty"`      // fsput: bytes that follow
-	Overwrite bool   `json:"overwrite,omitempty"` // fsput
-	Mtime     int64  `json:"mtime,omitempty"`     // fsput: modified time to give the file
+	To        string   `json:"to,omitempty"`
+	Size      int64    `json:"size,omitempty"`      // fsput: bytes that follow
+	Overwrite bool     `json:"overwrite,omitempty"` // fsput
+	Mtime     int64    `json:"mtime,omitempty"`     // fsput: modified time to give the file
+	Dirs      []string `json:"dirs,omitempty"`      // branches: the folders to read
 }
 
 // Hello is the agent's answer to "hello".

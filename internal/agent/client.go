@@ -192,6 +192,16 @@ func (c *Client) Harness(listOC bool) ([]byte, error) {
 	return []byte(r.Out), err
 }
 
+// Branches reads the git branch of each folder on the agent's computer (folders outside a
+// repository are left out).
+func (c *Client) Branches(dirs []string) (map[string]string, error) {
+	var r struct {
+		Branches map[string]string `json:"branches"`
+	}
+	err := c.call(Req{Op: "branches", Dirs: dirs}, &r)
+	return r.Branches, err
+}
+
 // History lists the conversations the coding tools keep on the agent's computer, newest first.
 func (c *Client) History() ([]history.Entry, error) {
 	var r struct {

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"github.com/jthunderbird/swarmroom/internal/browse"
 	"github.com/jthunderbird/swarmroom/internal/fsx"
+	"github.com/jthunderbird/swarmroom/internal/gitbranch"
 	"github.com/jthunderbird/swarmroom/internal/harness"
 	"github.com/jthunderbird/swarmroom/internal/history"
 	"github.com/jthunderbird/swarmroom/internal/hosts"
@@ -449,6 +450,8 @@ func (a *agent) serveStream(st net.Conn) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		reply(st, map[string]any{"out": string(harness.Gather(ctx, r.Force))})
 		cancel()
+	case "branches":
+		reply(st, map[string]any{"branches": gitbranch.Many(r.Dirs)})
 	case "tools":
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		reply(st, map[string]any{"tools": usage.Collect(ctx)})

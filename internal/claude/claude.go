@@ -60,7 +60,9 @@ type Session struct {
 	// one yet. ID and SessionID of a harness session are "<harness>.<pid>", which stay the same
 	// while it runs (its conversation id only appears after the first message).
 	Conversation string `json:"conversation,omitempty"`
-	PPID         int    `json:"-"`
+	// Branch is the git branch checked out in Cwd (the short commit when detached).
+	Branch string `json:"branch,omitempty"`
+	PPID   int    `json:"-"`
 }
 
 // Attachable reports whether swarmroom can open the session in a pane.
