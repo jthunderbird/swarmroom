@@ -652,7 +652,7 @@ function renderSideInner(side: HTMLElement) {
       <button class="appbtn pad ${full === 'pad' ? 'on' : ''}" data-act="full" data-app="pad" data-tip="${esc(`Promptpad (Alt P)\n${S?.pad.error || 'Your unsent prompts'}`)}" aria-label="Promptpad"><span class="glyph">${ic('pad', 'lg')}</span></button>
       <button class="appbtn hive ${full === 'hive' ? 'on' : ''}" data-act="full" data-app="hive" data-tip="${esc(`Hivewire (Alt H)\n${hw?.running ? 'Live subagents' : 'Off' + (hw?.error ? ': ' + hw.error : '')}`)}" aria-label="Hivewire"><span class="glyph">${ic('hive', 'lg')}</span><span class="livedot${hw?.running ? '' : ' off'}"></span></button>
       <button class="appbtn files ${full === 'files' ? 'on' : ''}" data-act="full" data-app="files" data-host="local" data-tip="Files (Alt F)\nBrowse and transfer files on this computer" aria-label="Files"><span class="glyph">${ic('folder', 'lg')}</span></button>
-      <button class="appbtn swarmbtn ${swarm ? 'on' : ''}" data-act="swarm" data-tip="Swarm (Alt S)\nThe 4 most recently active running sessions, each with its workspace" aria-label="Swarm"><span class="glyph">${SWARM_ICON}</span></button>
+      <button class="appbtn swarmbtn ${swarm ? 'on' : ''}" data-act="swarm" data-tip="Swarm (Alt S)\nThe 4 most recently active running sessions, each with its tabs" aria-label="Swarm"><span class="glyph">${SWARM_ICON}</span></button>
     </div>
     <div class="scroll">
       <div class="sec">Sessions<span class="sp"></span><button class="iconbtn" data-act="newsession" title="New session">${ic('plus', 'sm')}</button></div>
@@ -1418,16 +1418,25 @@ function renderStage() {
   gcBodies();
   save();
 }
-/** Builds (or refreshes) the current workspace's box. */
+/** The pane that holds the current workspace's own session (with its other tabs), if any. */
+function sessionLeaf(): Leaf | undefined {
+  const [host, id] = current.split('|');
+  if (!id) return undefined;
+  return leaves().find(l => l.tabs.some(t => t.v.k === 'session' && t.v.host === host && t.v.id === id));
+}
+/** Builds (or refreshes) the current workspace's box. In the swarm view a box shows only the
+ *  session's own pane and its tabs, not the other panes split around it. */
 function buildBox() {
   const box = wsBox(current);
   const phone = isPhone() && !swarm;
-  const m = phone ? findLeaf(focus) ?? leaves()[0] : maxed ? findLeaf(maxed) : null;
+  const sl = swarm ? sessionLeaf() : undefined;
+  if (sl && focus !== sl.id) focus = sl.id; // keys go to the pane that is shown
+  const m = sl ?? (phone ? findLeaf(focus) ?? leaves()[0] : maxed ? findLeaf(maxed) : null);
   // Take a pane out of the page and put it back and an embedded page (promptpad) reloads and
   // loses its place. So the layout is only rebuilt when its structure changed (not for a focus,
   // a resize, coming back to this workspace, or a tab opened, closed or switched in a pane);
   // otherwise the panes are just refreshed, which shows each pane's current tab in place.
-  const sig = JSON.stringify([phone ? 'phone:' + m?.id : maxed, layout, 'r'], (k, v) => k === 'ratio' || k === 'path' || k === 'tabs' || k === 'cur' ? undefined : v);
+  const sig = JSON.stringify([sl ? 'swarm:' + sl.id : phone ? 'phone:' + m?.id : maxed, layout, 'r'], (k, v) => k === 'ratio' || k === 'path' || k === 'tabs' || k === 'cur' ? undefined : v);
   if (box.dataset.sig === sig && box.firstChild) {
     refreshPanes();
     for (const p of $$('.pane', box)) p.classList.toggle('focus', p.dataset.leaf === focus);
