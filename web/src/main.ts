@@ -612,11 +612,9 @@ function renderSideInner(side: HTMLElement) {
   const hw = S?.hivewire;
   side.innerHTML = `
     <div class="apps">
-      <button class="appbtn pad ${full === 'pad' ? 'on' : ''}" data-act="full" data-app="pad">
-        <span class="glyph">${ic('pad', 'lg')}</span><span class="t"><b>Promptpad</b><small>${esc(S?.pad.error || 'your unsent prompts')}</small></span><kbd>Alt P</kbd></button>
-      <button class="appbtn hive ${full === 'hive' ? 'on' : ''}" data-act="full" data-app="hive">
-        <span class="glyph">${ic('hive', 'lg')}</span><span class="t"><b>Hivewire</b><small>${hw?.running ? '<span class="livedot"></span>live subagents' : '<span class="livedot off"></span>off'}</small></span><kbd>Alt H</kbd></button>
-    <button class="appbtn files ${full === 'files' ? 'on' : ''}" data-act="full" data-app="files" data-host="local" title="Browse and transfer files on this computer"><span class="glyph">${ic('folder', 'lg')}</span><span class="t"><b>Files</b><small>this computer</small></span><kbd>Alt F</kbd></button>
+      <button class="appbtn pad ${full === 'pad' ? 'on' : ''}" data-act="full" data-app="pad" data-tip="${esc(`Promptpad (Alt P)\n${S?.pad.error || 'Your unsent prompts'}`)}" aria-label="Promptpad"><span class="glyph">${ic('pad', 'lg')}</span></button>
+      <button class="appbtn hive ${full === 'hive' ? 'on' : ''}" data-act="full" data-app="hive" data-tip="${esc(`Hivewire (Alt H)\n${hw?.running ? 'Live subagents' : 'Off' + (hw?.error ? ': ' + hw.error : '')}`)}" aria-label="Hivewire"><span class="glyph">${ic('hive', 'lg')}</span><span class="livedot${hw?.running ? '' : ' off'}"></span></button>
+      <button class="appbtn files ${full === 'files' ? 'on' : ''}" data-act="full" data-app="files" data-host="local" data-tip="Files (Alt F)\nBrowse and transfer files on this computer" aria-label="Files"><span class="glyph">${ic('folder', 'lg')}</span></button>
     </div>
     <div class="scroll">
       <div class="sec">Sessions<span class="sp"></span><button class="iconbtn" data-act="newsession" title="New session">${ic('plus', 'sm')}</button></div>
@@ -642,7 +640,8 @@ let tipEl: HTMLDivElement | null = null;
 function hideTip() { tipEl?.remove(); tipEl = null; }
 document.addEventListener('mouseover', e => {
   const t = (e.target as HTMLElement).closest<HTMLElement>('#side [data-tip]');
-  if (!t || !railed()) { hideTip(); return; }
+  // the rail's icons, and the app buttons at the top of the full sidebar
+  if (!t || (!railed() && !t.closest('.apps'))) { hideTip(); return; }
   if (tipEl?.dataset.for === t.dataset.tip) return;
   hideTip();
   if (!t.dataset.tip) return;
@@ -653,6 +652,11 @@ document.addEventListener('mouseover', e => {
   tipEl.innerHTML = `<b>${esc(first)}</b>${rest.map(x => `<small>${esc(x)}</small>`).join('')}`;
   document.body.append(tipEl);
   const r = t.getBoundingClientRect();
+  if (t.closest('.apps')) { // under the button
+    tipEl.style.left = Math.max(4, Math.min(innerWidth - tipEl.offsetWidth - 4, r.left + r.width / 2 - tipEl.offsetWidth / 2)) + 'px';
+    tipEl.style.top = r.bottom + 6 + 'px';
+    return;
+  }
   tipEl.style.left = r.right + 8 + 'px';
   tipEl.style.top = Math.max(4, Math.min(innerHeight - tipEl.offsetHeight - 4, r.top + r.height / 2 - tipEl.offsetHeight / 2)) + 'px';
 });
