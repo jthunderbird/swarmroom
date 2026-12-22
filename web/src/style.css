@@ -575,3 +575,12 @@ body.dragging .bw-view{pointer-events:none}
 .talkbar[data-st="listening"] .tdot,.talkbar[data-st="asking"] .tdot{background:var(--ok);animation:blink 1.2s ease-in-out infinite}
 .talkbar[data-st="speaking"] .tdot{background:var(--accent);animation:blink .8s ease-in-out infinite}
 .talkbar[data-st="waiting"] .tdot,.talkbar[data-st="sending"] .tdot{background:var(--warn,#e0a030)}
+
+/* the swarm button: four swarmroom marks of different sizes, overlapping */
+.swarmicon{position:relative;display:block;width:30px;height:30px}
+.swarmicon img{position:absolute;border-radius:50%}
+.swarmicon .s1{width:17px;height:17px;left:1px;top:2px;z-index:4}
+.swarmicon .s2{width:13px;height:13px;left:15px;top:0;z-index:3;opacity:.92}
+.swarmicon .s3{width:11px;height:11px;left:17px;top:15px;z-index:2;opacity:.85}
+.swarmicon .s4{width:9px;height:9px;left:5px;top:19px;z-index:1;opacity:.8}
+.appbtn.swarmbtn .glyph{background:color-mix(in srgb,var(--accent) 10%,transparent)}

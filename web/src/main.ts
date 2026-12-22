@@ -127,10 +127,47 @@ function load(key: string) {
 /** Show a session's workspace (creating it with just the session the first time). */
 function switchTo(key: string) {
   full = null;
+  swarm = null;
   if (key === current) { renderAll(); return; }
   stash(); load(key); renderAll(); focusBody(focus);
 }
 let full: 'pad' | 'hive' | 'files' | null = null;
+// ---- swarm view: the workspaces of the 4 most recently active running sessions, in a 2x2 grid ----
+// swarm holds the workspace keys shown, in their cells' order (null: not shown). While the same
+// sessions stay the top 4 their cells keep their places; one that is new to the top 4 reorders the
+// cells. Leaving the view and coming back takes the current order.
+let swarm: string[] | null = null;
+function swarmTop(): string[] {
+  return allSessions().filter(s => s.running && s.ui !== 'offline')
+    .sort((a, b) => (b.activity || b.startedAt) - (a.activity || a.startedAt))
+    .slice(0, 4).map(wsKeyOf);
+}
+/** Runs fn with workspace key loaded as the current one, then puts the current one back. */
+function withWs(key: string, fn: () => void) {
+  const prev = current;
+  if (key === prev) { fn(); return; }
+  stash(); load(key);
+  try { fn(); } finally { stash(); load(prev); }
+}
+function openSwarm() {
+  const top = swarmTop();
+  if (!top.length) { toast('No session is running'); return; }
+  full = null;
+  swarm = top;
+  if (!top.includes(current)) { stash(); load(top[0]); }
+  renderAll();
+  focusBody(focus);
+}
+/** After a poll: a session new to the top 4 reorders the cells; the top 4 shuffling does not. */
+function updateSwarm(): boolean {
+  if (!swarm) return false;
+  const top = swarmTop();
+  if (top.length === swarm.length && top.every(k => swarm!.includes(k))) return false;
+  if (!top.length) { swarm = null; return true; }
+  swarm = top;
+  if (!top.includes(current)) { stash(); load(top[0]); }
+  return true;
+}
 let fullFiles = 'local'; // host shown in the Files page
 const filePages: Record<string, FileBrowser> = {};
 let fullHive = ''; // host shown in the full-screen hivewire
@@ -615,6 +652,7 @@ function renderSideInner(side: HTMLElement) {
       <button class="appbtn pad ${full === 'pad' ? 'on' : ''}" data-act="full" data-app="pad" data-tip="${esc(`Promptpad (Alt P)\n${S?.pad.error || 'Your unsent prompts'}`)}" aria-label="Promptpad"><span class="glyph">${ic('pad', 'lg')}</span></button>
       <button class="appbtn hive ${full === 'hive' ? 'on' : ''}" data-act="full" data-app="hive" data-tip="${esc(`Hivewire (Alt H)\n${hw?.running ? 'Live subagents' : 'Off' + (hw?.error ? ': ' + hw.error : '')}`)}" aria-label="Hivewire"><span class="glyph">${ic('hive', 'lg')}</span><span class="livedot${hw?.running ? '' : ' off'}"></span></button>
       <button class="appbtn files ${full === 'files' ? 'on' : ''}" data-act="full" data-app="files" data-host="local" data-tip="Files (Alt F)\nBrowse and transfer files on this computer" aria-label="Files"><span class="glyph">${ic('folder', 'lg')}</span></button>
+      <button class="appbtn swarmbtn ${swarm ? 'on' : ''}" data-act="swarm" data-tip="Swarm (Alt S)\nThe 4 most recently active running sessions, each with its workspace" aria-label="Swarm"><span class="glyph">${SWARM_ICON}</span></button>
     </div>
     <div class="scroll">
       <div class="sec">Sessions<span class="sp"></span><button class="iconbtn" data-act="newsession" title="New session">${ic('plus', 'sm')}</button></div>
@@ -637,6 +675,7 @@ function renderSideInner(side: HTMLElement) {
 
 // Hover labels for the rail: right of the icon, at once (a title shows late and small).
 let tipEl: HTMLDivElement | null = null;
+const SWARM_ICON = `<span class="swarmicon">${[1, 2, 3, 4].map(i => `<img class="s${i}" src="swarmroom.png" alt="" draggable="false">`).join('')}</span>`;
 function hideTip() { tipEl?.remove(); tipEl = null; }
 document.addEventListener('mouseover', e => {
   const t = (e.target as HTMLElement).closest<HTMLElement>('#side [data-tip]');
@@ -1358,11 +1397,31 @@ function wsBox(key: string): HTMLElement {
   return box;
 }
 function renderStage() {
-  const box = wsBox(current);
   const phone = isPhone();
   applyPhone();
   // home on a phone is the session list, unless panes were opened there (a terminal from a host's menu)
-  document.body.classList.toggle('athome', phone && current === 'home' && !full && leaves().every(l => l.v.k === 'empty'));
+  document.body.classList.toggle('athome', phone && current === 'home' && !full && !swarm && leaves().every(l => l.v.k === 'empty'));
+  if (swarm) for (const k of swarm) if (k !== current) withWs(k, buildBox);
+  buildBox();
+  const st = $('#stage')!;
+  st.classList.toggle('swarm', !!swarm);
+  st.dataset.n = String(swarm?.length ?? 0);
+  for (const b of $$('.wsbox', st)) {
+    const i = swarm ? swarm.indexOf(b.dataset.ws!) : -1;
+    b.hidden = swarm ? i < 0 : b.dataset.ws !== current || !!full;
+    b.style.order = i >= 0 ? String(i) : '';
+    b.classList.toggle('cur', !!swarm && b.dataset.ws === current);
+  }
+  for (const b of $$('.wsbox', st)) if (b.dataset.ws !== current && !workspaces[b.dataset.ws!]) b.remove();
+  $('#stage > .full')?.remove();
+  if (full) st.append(fullEl(full));
+  gcBodies();
+  save();
+}
+/** Builds (or refreshes) the current workspace's box. */
+function buildBox() {
+  const box = wsBox(current);
+  const phone = isPhone() && !swarm;
   const m = phone ? findLeaf(focus) ?? leaves()[0] : maxed ? findLeaf(maxed) : null;
   // Take a pane out of the page and put it back and an embedded page (promptpad) reloads and
   // loses its place. So the layout is only rebuilt when its structure changed (not for a focus,
@@ -1377,15 +1436,14 @@ function renderStage() {
     box.replaceChildren(m ? paneEl(m) : nodeEl(layout));
     box.dataset.sig = sig;
   }
-  for (const b of $$('.wsbox', $('#stage')!)) b.hidden = b.dataset.ws !== current || !!full;
-  for (const b of $$('.wsbox', $('#stage')!)) if (b.dataset.ws !== current && !workspaces[b.dataset.ws!]) b.remove();
-  $('#stage > .full')?.remove();
-  if (full) $('#stage')!.append(fullEl(full));
-  gcBodies();
-  save();
 }
-/** Cheap refresh after a poll: headers, and only bodies whose state changed. */
+/** Cheap refresh after a poll: headers, and only bodies whose state changed (in every workspace
+ *  the swarm view shows). */
 function refreshPanes() {
+  if (swarm) for (const k of swarm) if (k !== current) withWs(k, refreshPanesOf);
+  refreshPanesOf();
+}
+function refreshPanesOf() {
   for (const sec of $$('.pane', wsBox(current))) {
     const l = findLeaf(sec.dataset.leaf!);
     if (!l) continue;
@@ -2048,6 +2106,9 @@ function renameTab(anchor: HTMLElement, l: Leaf, t: Tab) {
 // answer to a mouse report, a resize) leaves the browser no element to send the click to.
 document.addEventListener('pointerdown', e => {
   const target = e.target as HTMLElement;
+  // in the swarm view, a press in another cell makes its workspace the current one
+  const cell = swarm ? target.closest<HTMLElement>('#stage .wsbox')?.dataset.ws : undefined;
+  if (cell && cell !== current) { stash(); load(cell); renderAll(); }
   const pane = target.closest<HTMLElement>('.pane');
   if (pane?.dataset.leaf && !target.closest('[data-act="close"]')) setFocus(pane.dataset.leaf);
 }, true);
@@ -2114,7 +2175,8 @@ document.addEventListener('click', async e => {
     case 'theme': toggleTheme(); break;
     case 'update': void installUpdate(); break;
     case 'drawer': document.body.classList.toggle('drawer'); break;
-    case 'full': full = full === t.dataset.app ? null : (t.dataset.app as 'pad' | 'hive' | 'files'); if (full === 'files' && host) fullFiles = host; renderAll(); break;
+    case 'swarm': if (swarm) { swarm = null; renderAll(); } else openSwarm(); break;
+    case 'full': swarm = null; full = full === t.dataset.app ? null : (t.dataset.app as 'pad' | 'hive' | 'files'); if (full === 'files' && host) fullFiles = host; renderAll(); break;
     case 'exitfull': full = null; renderAll(); break;
     case 'pinfull': { const k = full!; full = null; if (k === 'files') { splitLeaf(focus, 'row', { k: 'files', host: fullFiles }); break; } splitLeaf(focus, 'row', k === 'pad' ? { k: 'pad' } : isRemote(fullHive) ? { k: 'hive', host: fullHive } : { k: 'hive' }); break; }
     case 'splitmenu': splitMenu(t, t.dataset.leaf!); break;
@@ -2161,15 +2223,16 @@ document.addEventListener('click', async e => {
 const isAppKey = (e: KeyboardEvent) =>
   (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'k') ||
   (e.ctrlKey && (e.key === '\\' || e.key === '|' || e.code === 'Backslash')) ||
-  (e.altKey && !e.ctrlKey && (e.code === 'KeyP' || e.code === 'KeyH' || e.code === 'KeyF'));
+  (e.altKey && !e.ctrlKey && (e.code === 'KeyP' || e.code === 'KeyH' || e.code === 'KeyF' || e.code === 'KeyS'));
 setAppKeys(e => e.type === 'keydown' && isAppKey(e));
 document.addEventListener('keydown', e => {
   if (isAppKey(e)) {
     e.preventDefault();
     if (e.key.toLowerCase() === 'k') return palette();
-    if (e.code === 'KeyP') { full = full === 'pad' ? null : 'pad'; return renderAll(); }
-    if (e.code === 'KeyH') { full = full === 'hive' ? null : 'hive'; return renderAll(); }
-    if (e.code === 'KeyF') { full = full === 'files' ? null : 'files'; return renderAll(); }
+    if (e.code === 'KeyS') { if (swarm) { swarm = null; return renderAll(); } return openSwarm(); }
+    if (e.code === 'KeyP') { swarm = null; full = full === 'pad' ? null : 'pad'; return renderAll(); }
+    if (e.code === 'KeyH') { swarm = null; full = full === 'hive' ? null : 'hive'; return renderAll(); }
+    if (e.code === 'KeyF') { swarm = null; full = full === 'files' ? null : 'files'; return renderAll(); }
     return splitLeaf(focus, e.shiftKey ? 'col' : 'row', { k: 'empty' });
   }
   if (e.key === 'Escape') {
@@ -2247,7 +2310,8 @@ async function poll(force = false) {
       endUnshownTerms();
     } else {
       reviveEnded();
-      renderSide(); renderTop(); renderStatus(); refreshPanes();
+      renderSide(); renderTop(); renderStatus();
+      if (updateSwarm()) renderStage(); else refreshPanes();
     }
     driveTakeovers();
   } catch (e) { console.error('poll', e); /* keep the last state; the status bar shows hosts */ }
