@@ -349,6 +349,10 @@ const LABEL: Record<string, string> = { working: 'Working', waiting: 'Needs you'
 const base = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
 // a branch name in a session row: at most 15 characters, the full name on hover
 const clipBranch = (b: string) => b.length > 15 ? b.slice(0, 14) + '…' : b;
+/** A session's name in a pane's title bar or tab: long names are cut to 15 characters, so tabs
+ *  stay small enough to switch between (the whole name is in the tooltip). */
+const clipName = (n: string) => n.length > 15 ? n.slice(0, 14).trimEnd() + '…' : n;
+const sessName = (n: string) => `<b${n.length > 15 ? ` title="${esc(n)}"` : ''}>${esc(clipName(n))}</b>`;
 function ago(ms: number) {
   const s = Math.max(0, (Date.now() - ms) / 1000);
   if (s < 60) return 'now';
@@ -1039,7 +1043,7 @@ function viewTitle(v: View, l?: Leaf) {
   if (v.k === 'session') {
     const s = findSession(v.host, v.id), h = hostOf(v.host);
     if (!s) return `${ic('session', 'k-session')}<b>${esc(v.id)}</b>`;
-    return `${ic('session', 'k-session')}<b>${esc(s.name)}</b><span class="badge host">${esc(h?.name ?? '')}</span>${s.ui === 'working' ? '' : `<span class="badge ${s.ui}">${LABEL[s.ui]}</span>`}${rcPill(s)}`;
+    return `${ic('session', 'k-session')}${sessName(s.name)}<span class="badge host">${esc(h?.name ?? '')}</span>${s.ui === 'working' ? '' : `<span class="badge ${s.ui}">${LABEL[s.ui]}</span>`}${rcPill(s)}`;
   }
   if (v.k === 'term') { const t = termOf(v.id); return `${ic('term', 'k-term')}<b>${esc(t ? hostOf(t.host)?.name ?? t.host : 'terminal')}</b><span class="sub">${esc(t?.cwd || '')}</span>`; }
   if (v.k === 'pad') return `${ic('pad', 'k-pad')}<b>Promptpad</b>`;
@@ -1047,7 +1051,7 @@ function viewTitle(v: View, l?: Leaf) {
   if (v.k === 'browser') return `${ic('globe', 'k-browser')}<b>${esc(browserName(v))}</b><span class="badge host">${esc(hostOf(v.host ?? 'local')?.name ?? v.host ?? '')}</span>${v.url ? `<span class="sub">${esc(v.url)}</span>` : ''}`;
   if (v.k === 'hive') {
     const s = v.host && v.id ? findSession(v.host, v.id) : null;
-    if (s) return `${ic('hive', 'k-hive')}<b>Hivewire</b><span class="sub">· ${esc(s.name)}</span>${isRemote(s.host) ? `<span class="badge host">${esc(hostOf(s.host)?.name ?? '')}</span>` : ''}`;
+    if (s) return `${ic('hive', 'k-hive')}<b>Hivewire</b><span class="sub" title="${esc(s.name)}">· ${esc(clipName(s.name))}</span>${isRemote(s.host) ? `<span class="badge host">${esc(hostOf(s.host)?.name ?? '')}</span>` : ''}`;
     return `${ic('hive', 'k-hive')}<b>Hivewire</b><span class="sub">· all sessions</span>${hivePicker(v.host, l?.id)}`;
   }
   return `${ic('layout')}<b>New pane</b>`;
@@ -1061,7 +1065,7 @@ function browserName(v: Extract<View, { k: 'browser' }>) {
 const newBrowser = (host = 'local'): View => ({ k: 'browser', id: nid(), host });
 /** Short tab label: icon and name, no badges. */
 function tabLabel(v: View) {
-  if (v.k === 'session') { const s = findSession(v.host, v.id); return `${s ? `<span class="sdot ${s.ui}"></span>` : ic('session', 'k-session')}<b>${esc(s?.name ?? v.id)}</b>`; }
+  if (v.k === 'session') { const s = findSession(v.host, v.id); return `${s ? `<span class="sdot ${s.ui}"></span>` : ic('session', 'k-session')}${sessName(s?.name ?? v.id)}`; }
   if (v.k === 'term') { const t = termOf(v.id); return `${ic('term', 'k-term')}<b>${esc(t ? hostOf(t.host)?.name ?? t.host : 'terminal')}</b>`; }
   if (v.k === 'pad') return `${ic('pad', 'k-pad')}<b>Promptpad</b>`;
   if (v.k === 'files') return `${ic('folder', 'k-files')}<b>Files</b><small>${esc(hostOf(v.host)?.name ?? v.host)}</small>`;
@@ -1105,6 +1109,7 @@ function headHTML(l: Leaf) {
 
 // ================= stage =================
 function tabTitleText(t: Tab) {
+  if (t.v.k === 'session') return findSession(t.v.host, t.v.id)?.name ?? t.v.id; // the whole name, not the cut one
   const d = document.createElement('div');
   d.innerHTML = named(t, tabLabel(t.v));
   return d.textContent ?? '';
