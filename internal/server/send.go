@@ -1,8 +1,10 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -21,11 +23,33 @@ type sendTarget struct {
 	UI       string `json:"ui"`
 	Harness  string `json:"harness,omitempty"`
 	Term     string `json:"term,omitempty"` // the terminal it runs in; "" when swarmroom cannot type into it
+	Pinned   bool   `json:"pinned,omitempty"`
 }
 
-// targets lists every session, with the terminal swarmroom can type into for each.
+// uiPins reads the pinned conversations (host|conversation, in pin order) from the stored UI state.
+func (s *Server) uiPins() map[string]int {
+	s.uiMu.Lock()
+	b, _ := os.ReadFile(s.uiPath())
+	s.uiMu.Unlock()
+	var ui struct {
+		Pins []struct{ Host, ID string } `json:"pins"`
+	}
+	_ = json.Unmarshal(b, &ui)
+	out := map[string]int{}
+	for i, p := range ui.Pins {
+		if _, dup := out[p.Host+"|"+p.ID]; !dup {
+			out[p.Host+"|"+p.ID] = i
+		}
+	}
+	return out
+}
+
+// targets lists every session, with the terminal swarmroom can type into for each, in the
+// sidebar's order: by host, each host's pinned sessions first (in pin order), then the rest by
+// latest activity.
 func (s *Server) targets() []sendTarget {
 	aterms, held := s.agentTerms()
+	pins := s.uiPins()
 	local := s.terms.List()
 	attach := map[string]string{} // host|session -> terminal of `claude attach`
 	for _, t := range append(local, aterms...) {
@@ -39,26 +63,47 @@ func (s *Server) targets() []sendTarget {
 		snap := s.snaps[h.ID]
 		ss := snap.Sessions
 		if m := held[h.ID]; len(m) > 0 {
-			ss = withHeld(ss, m)
+			ss = heldNames(withHeld(ss, m), aterms)
 		}
+		var hostOut []sendTarget
+		pinAt := map[int]int{} // index in hostOut -> pin order
 		for _, x := range ss {
 			t := sendTarget{Host: h.ID, HostName: h.Name, ID: x.ID, Name: x.Name, Cwd: x.Cwd, UI: x.UI, Harness: x.Harness, Term: x.Held}
+			conv := x.SessionID
+			if x.Harness != "" {
+				conv = x.Conversation
+			}
+			pin, pinned := pins[h.ID+"|"+conv]
+			t.Pinned = pinned && conv != ""
 			if t.Term == "" {
 				t.Term = attach[h.ID+"|"+x.ID]
 			}
 			if !x.Running && t.Term == "" {
 				continue // parked or finished: nothing to type into
 			}
-			out = append(out, t)
+			if t.Pinned {
+				pinAt[len(hostOut)] = pin
+			}
+			hostOut = append(hostOut, t)
+		}
+		// pinned first, in pin order; the rest keep the snapshot's order (latest activity first)
+		idx := make([]int, len(hostOut))
+		for i := range idx {
+			idx[i] = i
+		}
+		sort.SliceStable(idx, func(a, b int) bool {
+			pa, oka := pinAt[idx[a]]
+			pb, okb := pinAt[idx[b]]
+			if oka != okb {
+				return oka
+			}
+			return oka && pa < pb
+		})
+		for _, i := range idx {
+			out = append(out, hostOut[i])
 		}
 	}
 	s.mu.Unlock()
-	sort.SliceStable(out, func(i, j int) bool {
-		if (out[i].Term != "") != (out[j].Term != "") {
-			return out[i].Term != ""
-		}
-		return false
-	})
 	return out
 }
 
